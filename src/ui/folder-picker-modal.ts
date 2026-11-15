@@ -16,6 +16,20 @@ export type OpenCloudFile = (
   file: CloudFile,
   remotePath: string,
 ) => Promise<void>;
+export interface DeviceBrowserSession {
+  listDirectory(directoryId: string): Promise<CloudItem[]>;
+  openFile: OpenCloudFile;
+  downloadFolder: MirrorCloudFolder;
+}
+export interface DeviceBrowserOptions {
+  savedAddress: string;
+  canDiscover: boolean;
+  discover(
+    signal: AbortSignal,
+    onProgress: (progress: { checked: number; total: number }) => void,
+  ): Promise<string | null>;
+  connect(address: string, signal: AbortSignal): Promise<DeviceBrowserSession>;
+}
 export type MirrorCloudFolder = (
   directoryId: string,
   remotePath: string,
@@ -60,6 +74,9 @@ interface Location {
 }
 
 interface FolderPickerModalOptions {
+  device?: DeviceBrowserOptions;
+  initialSource?: "cloud" | "device";
+  cloudAvailable?: boolean;
   folderActionLabel?: string;
   foldersOnly?: boolean;
   initialLocation?: {
@@ -165,10 +182,14 @@ export class FolderPickerModal extends Modal {
   private progressEl!: HTMLElement;
   private operationInProgress = false;
   private renderGeneration = 0;
+  private source: "cloud" | "device" = "cloud";
+  private deviceSession: DeviceBrowserSession | undefined;
+  private deviceAddress = "";
+  private deviceAbort: AbortController | undefined;
 
   constructor(
     app: App,
-    private readonly cloud: SupernoteCloudClient,
+    private readonly cloud: Pick<SupernoteCloudClient, "listDirectory">,
     private readonly openFile: OpenCloudFile,
     private readonly mirrorFolder: MirrorCloudFolder,
     private readonly resolveState?: ResolveCloudBrowserState,
@@ -189,14 +210,20 @@ export class FolderPickerModal extends Modal {
 
   onOpen(): void {
     this.closed = false;
+    this.source = this.options.device
+      ? (this.options.initialSource ?? "cloud")
+      : "cloud";
+    this.deviceSession = undefined;
+    this.deviceAddress = "";
     this.modalEl.addClass("supernote-sync-browser-modal");
     this.modalEl.toggleClass("is-mobile", Platform.isMobile);
     this.contentEl.empty();
     this.contentEl.addClass("supernote-sync-browser");
-    this.setTitle("Supernote Cloud");
+    this.setTitle(this.options.device ? "Supernote" : "Supernote Cloud");
     const header = this.contentEl.createDiv({
       cls: "supernote-sync-browser-header",
     });
+    if (this.options.device) this.renderSourceSwitch();
     this.navigationEl = header.createDiv({
       cls: "supernote-sync-browser-navigation",
     });
@@ -215,11 +242,14 @@ export class FolderPickerModal extends Modal {
       cls: "supernote-sync-browser-list",
       attr: { "aria-live": "polite" },
     });
-    void this.renderDirectory();
+    if (this.source === "device") this.selectSource("device", true);
+    else void this.renderDirectory();
   }
 
   onClose(): void {
     this.closed = true;
+    this.deviceAbort?.abort();
+    this.deviceAbort = undefined;
     this.renderGeneration += 1;
     this.contentEl.empty();
   }
@@ -231,9 +261,24 @@ export class FolderPickerModal extends Modal {
     const location = this.currentLocation;
     this.renderBreadcrumbs();
     this.renderCurrentAction(location);
+    if (this.source === "cloud" && this.options.cloudAvailable === false) {
+      this.listEl.empty();
+      this.listEl.setAttr("aria-busy", "false");
+      const empty = this.listEl.createDiv({
+        cls: "supernote-sync-browser-load-error",
+      });
+      empty.createEl("p", {
+        text: "Sign in to browse Supernote Cloud.",
+        cls: "supernote-sync-muted",
+      });
+      return;
+    }
     this.renderLoadingState(direction);
     try {
-      const items = await this.cloud.listDirectory(location.id);
+      const items =
+        this.source === "device"
+          ? await this.deviceSession!.listDirectory(location.id)
+          : await this.cloud.listDirectory(location.id);
       if (generation !== this.renderGeneration) {
         return;
       }
@@ -280,6 +325,271 @@ export class FolderPickerModal extends Modal {
     }
   }
 
+  private renderSourceSwitch(): void {
+    const switcher = createEl("div", { cls: "supernote-sync-browser-sources" });
+    const cloud = this.createTextButton(
+      switcher,
+      "Cloud",
+      () => this.selectSource("cloud"),
+      this.source === "cloud" ? "mod-cta" : "",
+    );
+    cloud.setAttr("aria-pressed", String(this.source === "cloud"));
+    cloud.disabled = this.operationInProgress;
+    const device = this.createTextButton(
+      switcher,
+      "Wi-Fi",
+      () => this.selectSource("device"),
+      this.source === "device" ? "mod-cta" : "",
+    );
+    device.setAttr("aria-pressed", String(this.source === "device"));
+    device.disabled = this.operationInProgress;
+    const header = this.contentEl.querySelector(
+      ".supernote-sync-browser-header",
+    );
+    if (header) header.insertBefore(switcher, header.firstChild);
+    else this.contentEl.prepend(switcher);
+  }
+
+  private selectSource(source: "cloud" | "device", force = false): void {
+    if (this.operationInProgress) return;
+    if (!force && source === this.source) return;
+    this.deviceAbort?.abort();
+    this.deviceAbort = undefined;
+    this.source = source;
+    this.operationErrors.clear();
+    this.locations[0] = {
+      id: "0",
+      path: "",
+      label: source === "cloud" ? "Supernote Cloud" : "Supernote device",
+    };
+    this.progressEl.hidden = true;
+    this.progressEl.empty();
+    this.contentEl.querySelector(".supernote-sync-device-address")?.remove();
+    this.locations.splice(1);
+    this.contentEl.querySelector(".supernote-sync-browser-sources")?.remove();
+    this.renderSourceSwitch();
+    if (source === "cloud") {
+      void this.renderDirectory();
+      return;
+    }
+    if (this.deviceSession) {
+      this.renderDeviceAddressControl();
+      void this.renderDirectory();
+    } else if (this.options.device?.canDiscover) void this.discoverDevice();
+    else if (this.options.device?.savedAddress)
+      void this.connectDevice(this.options.device.savedAddress);
+    else this.renderManualForm();
+  }
+
+  private async discoverDevice(): Promise<void> {
+    const device = this.options.device;
+    if (!device) return;
+    this.deviceAbort?.abort();
+    const abort = new AbortController();
+    this.deviceAbort = abort;
+    const generation = ++this.renderGeneration;
+    this.listEl.empty();
+    this.listEl.setAttr("aria-busy", "true");
+    this.renderDevicePrelude();
+    const scan = this.progressEl.createEl("progress", {
+      cls: "supernote-sync-device-scan-progress",
+      attr: { max: "1", value: "0" },
+    });
+    this.progressEl.hidden = false;
+    const scanText = this.progressEl.createSpan({
+      text: "Searching for your Supernote…",
+    });
+    scan.setAttr("aria-label", "Searching for Supernote on Wi-Fi");
+    try {
+      const address = await device.discover(abort.signal, (p) => {
+        if (
+          !abort.signal.aborted &&
+          !this.closed &&
+          generation === this.renderGeneration &&
+          this.source === "device"
+        ) {
+          scan.max = Math.max(1, p.total);
+          scan.value = Math.min(p.checked, p.total);
+          scanText.setText(
+            `Searching for your Supernote… ${p.checked} of ${p.total}`,
+          );
+        }
+      });
+      if (
+        this.closed ||
+        generation !== this.renderGeneration ||
+        this.source !== "device"
+      )
+        return;
+      this.progressEl.hidden = true;
+      this.progressEl.empty();
+      this.listEl.setAttr("aria-busy", "false");
+      if (address) await this.connectDevice(address);
+      else this.renderDeviceEmpty("No Supernote was found on Wi-Fi.");
+    } catch (error) {
+      if (
+        abort.signal.aborted ||
+        this.closed ||
+        generation !== this.renderGeneration
+      )
+        return;
+      this.progressEl.hidden = true;
+      this.progressEl.empty();
+      this.renderDeviceEmpty(
+        errorMessage(error, "Could not find your Supernote."),
+      );
+    }
+  }
+
+  private renderDeviceEmpty(message: string): void {
+    this.clearDeviceNavigation();
+    this.listEl.empty();
+    this.listEl.setAttr("aria-busy", "false");
+    const empty = this.listEl.createDiv({
+      cls: "supernote-sync-browser-load-error",
+    });
+    empty.createEl("p", { text: message, cls: "supernote-sync-muted" });
+    if (this.options.device?.canDiscover)
+      this.createTextButton(
+        empty,
+        "Retry scan",
+        () => void this.discoverDevice(),
+      );
+    this.createTextButton(empty, "Enter IP address", () =>
+      this.renderManualForm(),
+    );
+  }
+
+  private renderManualForm(): void {
+    this.deviceAbort?.abort();
+    this.deviceAbort = undefined;
+    this.renderGeneration += 1;
+    this.clearDeviceNavigation();
+    this.contentEl.querySelector(".supernote-sync-device-address")?.remove();
+    this.listEl.empty();
+    this.listEl.setAttr("aria-busy", "false");
+    this.progressEl.hidden = true;
+    const form = this.listEl.createDiv({
+      cls: "supernote-sync-browser-manual",
+    });
+    form.createEl("p", {
+      text: "Open Browse & Access on your Supernote, then enter the displayed address. Keep both devices on the same Wi-Fi network.",
+      cls: "supernote-sync-muted",
+    });
+    const input = form.createEl("input", {
+      attr: {
+        type: "text",
+        placeholder: "192.168.1.25 or http://…",
+        "aria-label": "Supernote IP address",
+      },
+    });
+    input.value = this.deviceAddress || this.options.device?.savedAddress || "";
+    const actions = form.createDiv({
+      cls: "supernote-sync-browser-manual-actions",
+    });
+    if (this.options.device?.canDiscover) {
+      this.createTextButton(
+        actions,
+        "Scan again",
+        () => void this.discoverDevice(),
+      );
+    }
+    const connect = new ButtonComponent(actions)
+      .setButtonText("Connect")
+      .setCta();
+    connect.onClick(() => void this.connectDevice(input.value.trim()));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") void this.connectDevice(input.value.trim());
+    });
+    input.focus();
+  }
+
+  private async connectDevice(address: string): Promise<void> {
+    if (!this.options.device || !address || this.operationInProgress) return;
+    this.deviceAbort?.abort();
+    this.clearDeviceNavigation();
+    this.deviceSession = undefined;
+    const abort = new AbortController();
+    this.deviceAbort = abort;
+    const generation = ++this.renderGeneration;
+    this.deviceAddress = address;
+    this.listEl.empty();
+    this.listEl.setAttr("aria-busy", "true");
+    this.progressEl.hidden = false;
+    this.progressEl.setText("Connecting to Supernote…");
+    try {
+      const session = await this.options.device.connect(address, abort.signal);
+      if (
+        this.closed ||
+        generation !== this.renderGeneration ||
+        this.source !== "device"
+      )
+        return;
+      this.deviceSession = session;
+      this.progressEl.hidden = true;
+      this.progressEl.empty();
+      this.renderDeviceAddressControl();
+      void this.renderDirectory();
+    } catch (error) {
+      if (
+        abort.signal.aborted ||
+        this.closed ||
+        generation !== this.renderGeneration
+      )
+        return;
+      this.progressEl.hidden = true;
+      this.progressEl.empty();
+      this.listEl.setAttr("aria-busy", "false");
+      this.deviceSession = undefined;
+      this.listEl.empty();
+      const box = this.listEl.createDiv({
+        cls: "supernote-sync-browser-load-error",
+      });
+      box.createEl("p", {
+        text: errorMessage(error, "Could not connect to Supernote."),
+        cls: "supernote-sync-error",
+      });
+      this.createTextButton(box, "Change address", () =>
+        this.renderManualForm(),
+      );
+      if (this.options.device.canDiscover)
+        this.createTextButton(
+          box,
+          "Retry scan",
+          () => void this.discoverDevice(),
+        );
+    }
+  }
+
+  private renderDevicePrelude(): void {
+    this.clearDeviceNavigation();
+    this.createTextButton(this.listEl, "Enter IP address", () =>
+      this.renderManualForm(),
+    );
+  }
+
+  private clearDeviceNavigation(): void {
+    this.locations.splice(1);
+    this.breadcrumbsEl?.empty();
+    this.currentActionEl?.empty();
+    if (this.navigationEl) this.navigationEl.hidden = true;
+    if (this.locations[0]) this.locations[0].label = "Supernote device";
+  }
+
+  private renderDeviceAddressControl(): void {
+    this.contentEl.querySelector(".supernote-sync-device-address")?.remove();
+    const control = this.contentEl.createDiv({
+      cls: "supernote-sync-device-address",
+    });
+    control.createSpan({
+      text: `Connected to ${this.deviceAddress}`,
+      cls: "supernote-sync-muted",
+    });
+    this.createTextButton(control, "Change address", () =>
+      this.renderManualForm(),
+    );
+  }
+
   private renderBreadcrumbs(): void {
     this.breadcrumbsEl.empty();
     this.navigationEl.hidden = this.locations.length === 1;
@@ -306,8 +616,8 @@ export class FolderPickerModal extends Modal {
     }
     const rootButton = this.createIconButton(
       this.breadcrumbsEl,
-      "cloud",
-      "Supernote Cloud",
+      this.source === "device" ? "wifi" : "cloud",
+      this.locations[0]!.label,
       () => {
         this.locations.splice(1);
         void this.renderDirectory("back");
@@ -343,6 +653,10 @@ export class FolderPickerModal extends Modal {
   private renderCurrentAction(location: Location): void {
     this.currentActionEl.empty();
     if (this.locations.length === 1) {
+      return;
+    }
+    if (this.source === "device") {
+      this.renderDeviceFolderAction(this.currentActionEl, location);
       return;
     }
     if (this.options.folderActionLabel) {
@@ -473,7 +787,10 @@ export class FolderPickerModal extends Modal {
     location: Location,
   ): void {
     const remotePath = `${location.path}/${item.fileName}`;
-    const state = this.resolveState?.(item, remotePath) ?? {
+    const isDevice = this.source === "device";
+    const state = (!isDevice
+      ? this.resolveState?.(item, remotePath)
+      : undefined) ?? {
       status: "not-synced" as const,
     };
     const row = container.createDiv({
@@ -503,38 +820,33 @@ export class FolderPickerModal extends Modal {
       cls: "supernote-sync-file-name",
     });
     const subtitle = description.createSpan({
-      text: this.itemStatusLabel(item, state),
+      text: isDevice
+        ? item.isFolder
+          ? "Device folder"
+          : "On device"
+        : this.itemStatusLabel(item, state),
       cls: "supernote-sync-file-subtitle",
     });
     const controls = row.createDiv({ cls: "supernote-sync-file-controls" });
     const operationError = this.operationErrors.get(remotePath);
 
     if (item.isFolder) {
+      const folder = { id: item.id, path: remotePath, label: item.fileName };
       const openFolder = (): void => {
-        this.locations.push({
-          id: item.id,
-          path: remotePath,
-          label: item.fileName,
-        });
+        if (isDevice && this.operationInProgress) return;
+        this.locations.push(folder);
         void this.renderDirectory("forward");
       };
       this.makeKeyboardClickable(Platform.isMobile ? row : primary, openFolder);
       if (Platform.isMobile) {
         this.addTrailingIcon(controls, "chevron-right");
+      } else if (isDevice) {
+        this.renderDeviceFolderAction(controls, folder);
       } else if (!this.options.foldersOnly) {
         if (operationError) {
-          this.renderErrorState(
-            controls,
-            { id: item.id, path: remotePath, label: item.fileName },
-            operationError,
-          );
+          this.renderErrorState(controls, folder, operationError);
         } else {
-          this.renderFolderStateControls(
-            controls,
-            { id: item.id, path: remotePath, label: item.fileName },
-            state,
-            false,
-          );
+          this.renderFolderStateControls(controls, folder, state, false);
         }
       }
       return;
@@ -547,7 +859,22 @@ export class FolderPickerModal extends Modal {
         return;
       }
       this.showRowProgress(row, openStatus);
-      void this.openCloudFile(file, remotePath, openStatus);
+      if (isDevice) {
+        const session = this.deviceSession;
+        if (!session) return;
+        void this.runOperation(
+          remotePath,
+          "download",
+          `Downloading ${file.fileName}…`,
+          async () => {
+            await session.openFile(file, remotePath);
+            this.close();
+            return true;
+          },
+        );
+      } else {
+        void this.openCloudFile(file, remotePath, openStatus);
+      }
     };
     if (operationError) {
       if (Platform.isMobile) {
@@ -567,7 +894,13 @@ export class FolderPickerModal extends Modal {
     }
     this.makeKeyboardClickable(Platform.isMobile ? row : primary, open);
     if (Platform.isMobile) {
-      const presentation = cloudBrowserFilePresentation(state.status);
+      const presentation = isDevice
+        ? {
+            statusLabel: "On device",
+            actionLabel: "Download and open",
+            trailingIcon: "download" as const,
+          }
+        : cloudBrowserFilePresentation(state.status);
       row.setAttr(
         "aria-label",
         `${item.fileName}. ${presentation.statusLabel}. ${presentation.actionLabel}.`,
@@ -577,13 +910,38 @@ export class FolderPickerModal extends Modal {
     }
     this.createTextButton(
       controls,
-      cloudBrowserFilePresentation(state.status).actionLabel.replace(
-        "Download and open",
-        "Download",
-      ),
+      isDevice
+        ? "Download"
+        : cloudBrowserFilePresentation(state.status).actionLabel.replace(
+            "Download and open",
+            "Download",
+          ),
       open,
       "supernote-sync-file-action",
     ).disabled = this.operationInProgress;
+  }
+
+  private renderDeviceFolderAction(
+    container: HTMLElement,
+    folder: Location,
+  ): void {
+    const session = this.deviceSession;
+    if (!session) return;
+    const download = (): void => {
+      void this.runOperation(
+        folder.path,
+        "mirror",
+        `Downloading ${folder.label}…`,
+        () => session.downloadFolder(folder.id, folder.path),
+      );
+    };
+    const operationError = this.operationErrors.get(folder.path);
+    if (operationError) {
+      this.renderFileError(container, operationError, download);
+    } else {
+      this.createTextButton(container, "Download folder", download).disabled =
+        this.operationInProgress;
+    }
   }
 
   private itemStatusLabel(
@@ -772,6 +1130,7 @@ export class FolderPickerModal extends Modal {
       this.operationInProgress = false;
       this.progressEl.hidden = true;
       if (!this.closed) {
+        this.setMutationButtonsDisabled(false);
         await this.renderDirectory();
       }
     }
@@ -874,6 +1233,7 @@ export class FolderPickerModal extends Modal {
       this.operationInProgress = false;
       this.progressEl.hidden = true;
       if (!this.closed) {
+        this.setMutationButtonsDisabled(false);
         await this.renderDirectory();
       }
     }
@@ -885,6 +1245,10 @@ export class FolderPickerModal extends Modal {
     )) {
       button.disabled = disabled;
     }
+    for (const button of this.contentEl.querySelectorAll<HTMLButtonElement>(
+      ".supernote-sync-browser-sources button, .supernote-sync-device-address button",
+    ))
+      button.disabled = disabled;
   }
 
   private statusLabel(state: CloudBrowserItemState): string {
@@ -966,7 +1330,10 @@ export class FolderPickerModal extends Modal {
     }
     element.addEventListener("click", onActivate);
     element.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
+      if (
+        event.target === element &&
+        (event.key === "Enter" || event.key === " ")
+      ) {
         event.preventDefault();
         onActivate();
       }

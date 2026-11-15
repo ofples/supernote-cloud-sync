@@ -22,6 +22,31 @@ const response = (
 };
 
 describe("SupernoteDeviceClient", () => {
+  it("lists only the open folder and returns child directories for navigation", async () => {
+    const request = vi.fn(async () =>
+      response({
+        fileList: [
+          { name: "Daily", isDirectory: true },
+          { name: "Latest.note", isDirectory: false, size: 42 },
+        ],
+      }),
+    );
+    const client = new SupernoteDeviceClient({
+      baseUrl: "http://192.168.1.50:8089",
+      request,
+    });
+
+    await expect(client.listDirectory("/Note")).resolves.toMatchObject([
+      { relativePath: "Note/Daily", name: "Daily", isDirectory: true },
+      { relativePath: "Note/Latest.note", name: "Latest.note", size: 42 },
+    ]);
+    expect(request).toHaveBeenCalledExactlyOnceWith({
+      url: "http://192.168.1.50:8089/Note",
+      method: "GET",
+      throw: false,
+    });
+  });
+
   it("reads downloaded notebooks as binary without decoding their text", async () => {
     const readText = vi.fn(() => {
       throw new Error("Attempted to decode a notebook as text");

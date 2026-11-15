@@ -15,7 +15,9 @@ describe("submission polish", () => {
     );
     expect(verification).not.toContain('createEl("h2"');
     expect(browser).toContain('this.setTitle("Stop mirroring?")');
-    expect(browser).toContain('this.setTitle("Supernote Cloud")');
+    expect(browser).toContain(
+      'this.setTitle(this.options.device ? "Supernote" : "Supernote Cloud")',
+    );
     expect(browser).not.toContain('createEl("h2"');
   });
 

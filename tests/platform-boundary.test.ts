@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 const sourceRoot = fileURLToPath(new URL("../src", import.meta.url));
 const pluginRoot = fileURLToPath(new URL("..", import.meta.url));
 const desktopCommandPath = "shared/desktop-command.ts";
+const deviceDiscoveryPath = "device/device-discovery.ts";
 const execFileAsync = promisify(execFile);
 const nodeBuiltins = new Set(
   builtinModules.flatMap((name) => [name, `node:${name}`]),
@@ -67,12 +68,15 @@ describe("desktop platform boundary", () => {
     }
   });
 
-  it("keeps host-platform and Node builtin access in desktop-command", async () => {
+  it("keeps host-platform and Node builtin access inside desktop helpers", async () => {
     const violations: string[] = [];
     for (const path of await sourceFiles(sourceRoot)) {
       const sourcePath = relative(sourceRoot, path).replaceAll("\\", "/");
       const source = await readFile(path, "utf8");
-      if (sourcePath === desktopCommandPath) {
+      if (
+        sourcePath === desktopCommandPath ||
+        sourcePath === deviceDiscoveryPath
+      ) {
         const sourceFile = ts.createSourceFile(
           path,
           source,
@@ -84,6 +88,14 @@ describe("desktop platform boundary", () => {
             insideFunction || ts.isFunctionLike(node);
           if (!nestedInsideFunction) {
             if (
+              ts.isImportDeclaration(node) &&
+              !node.importClause?.isTypeOnly &&
+              ts.isStringLiteral(node.moduleSpecifier) &&
+              nodeBuiltins.has(node.moduleSpecifier.text)
+            ) {
+              violations.push(`${sourcePath}: module-scope Node import`);
+            }
+            if (
               ts.isIdentifier(node) &&
               node.text === "process" &&
               ts.isPropertyAccessExpression(node.parent) &&
@@ -93,8 +105,9 @@ describe("desktop platform boundary", () => {
             }
             if (
               ts.isCallExpression(node) &&
-              ts.isIdentifier(node.expression) &&
-              node.expression.text === "require" &&
+              ((ts.isIdentifier(node.expression) &&
+                node.expression.text === "require") ||
+                node.expression.kind === ts.SyntaxKind.ImportKeyword) &&
               node.arguments[0] !== undefined &&
               ts.isStringLiteral(node.arguments[0]) &&
               nodeBuiltins.has(node.arguments[0].text)
@@ -106,7 +119,11 @@ describe("desktop platform boundary", () => {
         };
         visit(sourceFile);
         expect(source).toContain('from "obsidian"');
-        expect(source).toContain("Platform.isWin");
+        expect(source).toContain(
+          sourcePath === desktopCommandPath
+            ? "Platform.isWin"
+            : "Platform.isDesktopApp",
+        );
         continue;
       }
       const importsNodeBuiltin = [

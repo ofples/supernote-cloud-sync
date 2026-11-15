@@ -12,34 +12,31 @@ folder.
 This is an unofficial community project and is not affiliated with or endorsed
 by Ratta.
 
-## Download over Wi-Fi
+## Browse Supernote files
 
-This fork adds **Download from Supernote (Wi-Fi)** to the command palette and
-the plugin's Sync settings. It uses the existing Mirror folder and notebook
-reader. The plugin ID is preserved so an existing installation can be upgraded
-in place.
+The Sync settings and **Download from Supernote (Wi-Fi)** command open the same
+file browser. Choose **Cloud** or **Wi-Fi** in the browser. Cloud browsing and
+Mirror selection continue to use Supernote Cloud; Cloud sign-in is required for
+those actions.
 
-1. Connect your Supernote and Obsidian device to the same Wi-Fi network. Open
-   **Browse & Access** on the Supernote and keep it open during the transfer.
-2. Run **Download from Supernote (Wi-Fi)** and enter the displayed HTTP URL.
-3. Use **Test connection** to check the folders, then select **Download**. Leave
-   Device folders blank to use your Cloud Mirror selections or `/Note` when none
-   are configured. To narrow the download, enter one device folder per line, for
-   example `/Note/Daily`.
+For Wi-Fi access, connect the Supernote and Obsidian device to the same network
+and open **Browse & Access** on the Supernote. On desktop, the browser detects
+the device automatically and shows progress while it searches. Choose **Enter IP
+address** during or after the search to use the address shown by Browse &
+Access. Mobile uses the address entered manually.
 
-Wi-Fi downloads `.note` notebooks in their original hierarchy. It requires no
-Cloud sign-in, never uploads or propagates deletions, and skips the Paired
-folder. The first run compares notebook bytes against the Mirror. Later runs can
-skip files with the same size and timestamp from the same device address. The
-Wi-Fi address and folder overrides are local to this Obsidian installation.
-**Sync from Cloud** and automatic sync use Supernote Cloud.
+Click a folder to navigate it. Use **Download folder** to download its `.note`
+notebooks and descendants into the existing Mirror, preserving their folder
+hierarchy. Select an individual notebook to download and open it. Wi-Fi access
+requires no Cloud sign-in, does not upload files or propagate deletions, and
+skips the Paired folder. The saved device address is local to this Obsidian
+installation.
 
-Cloud sync keeps an unconfirmed Wi-Fi version when the Cloud version is absent
-or has a different checksum. Once Cloud has the same bytes, normal Cloud updates
-resume. To explicitly accept a different Cloud copy, open **Browse cloud**,
-select **Review cloud copy**, and confirm. Both sources protect independent
-vault edits. Use this fork on each Obsidian installation that runs Cloud sync
-against the same Mirror. Updating to an upstream release replaces the fork.
+**Sync from Cloud** and automatic sync use Supernote Cloud. Cloud sync keeps a
+Wi-Fi revision when the Cloud copy is missing or differs from that revision.
+When the copies match, normal Cloud updates resume. To accept a different Cloud
+revision, choose **Review cloud copy** in the Cloud source. Use the fork on
+every Obsidian installation that runs Cloud sync against the same Mirror.
 
 ## Support the project
 
@@ -50,6 +47,8 @@ development on [Ko-fi](https://ko-fi.com/raaneem).
 
 - **Direct Cloud mirror** — browse Supernote Cloud and mirror the files and
   folders you choose while preserving their hierarchy.
+- **Wi-Fi file access** — browse and download notebooks directly from a nearby
+  Supernote through the same file browser, without Cloud sign-in.
 - **Native notebook reader** — open `.note` files inside Obsidian with smooth
   paging, swipe gestures, zoom, pan, keyboard navigation, and a fast thumbnail
   grid.
@@ -230,10 +229,12 @@ Supernote Cloud Sync.
 2. In Setup, sign in to your Supernote Cloud account and enter the verification
    code sent by Supernote.
 3. Choose the local Mirror folder.
-4. Use Mirror from Supernote Cloud to select the Cloud folders you want.
-5. Run Sync now.
+4. Open **Browse files**, choose **Cloud**, and select the folders you want to
+   mirror. Choose **Wi-Fi** to browse a nearby device instead.
+5. Run **Sync from Cloud**.
 
-Only the Supernote Cloud session token is saved for Cloud access.
+The Supernote Cloud session token stays device-local. The Wi-Fi device address
+is also saved locally on the Obsidian installation where it was entered.
 
 ## Sync model
 
@@ -274,7 +275,8 @@ The minimum supported Obsidian version is 1.7.2.
 ## Privacy and security disclosures
 
 - **Account required.** A Supernote Cloud account is required for Cloud sync,
-  browsing, Send to Supernote, and the Paired folder.
+  Cloud browsing, Send to Supernote, and the Paired folder. Wi-Fi browsing uses
+  the local network and does not require Cloud sign-in.
 - **Network services.** The plugin contacts Supernote Cloud to authenticate,
   list, download, and explicitly upload files. If API transcription is enabled,
   it also sends selected page images and prompts to the configured

@@ -34,7 +34,6 @@ export interface SupernoteDeviceClientOptions {
 
 interface ListingEntry {
   name?: unknown;
-  uri?: unknown;
   date?: unknown;
   size?: unknown;
   isDirectory?: unknown;
@@ -173,6 +172,15 @@ const asListingEntries = (payload: ListingPayload): ListingEntry[] => {
   return payload.fileList as ListingEntry[];
 };
 
+export const isBrowseAccessListing = (html: string): boolean => {
+  try {
+    decodeListingPayload(html);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** Read-only client for Supernote's Browse & Access server (HTTP port 8089). */
 export class SupernoteDeviceClient {
   private readonly origin: URL;
@@ -185,48 +193,54 @@ export class SupernoteDeviceClient {
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  /**
-   * Recursively list files under `rootPath`. Returned paths remain rooted at
-   * the device storage root even if this call starts inside a subfolder.
-   */
-  async listFiles(rootPath = "/"): Promise<DeviceFileEntry[]> {
-    const rootSegments = parseDevicePath(rootPath);
-    const files: DeviceFileEntry[] = [];
-    const visited = new Set<string>();
+  async listDirectory(path = "/"): Promise<DeviceFileEntry[]> {
+    const segments = parseDevicePath(path);
+    const payload = await this.getListing(segments);
+    const entries = new Map<string, DeviceFileEntry>();
+    for (const entry of asListingEntries(payload)) {
+      if (
+        !entry ||
+        typeof entry.name !== "string" ||
+        !safeSegment(entry.name) ||
+        typeof entry.isDirectory !== "boolean"
+      ) {
+        continue;
+      }
+      const relativePath = [...segments, entry.name].join("/");
+      const parsedSize =
+        typeof entry.size === "number" || typeof entry.size === "string"
+          ? Number(entry.size)
+          : Number.NaN;
+      entries.set(relativePath, {
+        relativePath,
+        name: entry.name,
+        size:
+          Number.isSafeInteger(parsedSize) && parsedSize >= 0 ? parsedSize : 0,
+        ...(typeof entry.date === "string" && entry.date.length > 0
+          ? { modifiedAt: entry.date }
+          : {}),
+        isDirectory: entry.isDirectory,
+      });
+    }
+    return [...entries.values()];
+  }
 
-    const walk = async (segments: string[]): Promise<void> => {
-      const key = segments.join("/");
-      if (visited.has(key)) return;
-      visited.add(key);
-      const payload = await this.getListing(segments);
-      for (const entry of asListingEntries(payload)) {
-        if (typeof entry.name !== "string" || !safeSegment(entry.name))
-          continue;
-        const pathSegments = [...segments, entry.name];
-        if (entry.isDirectory === true) {
-          await walk(pathSegments);
-          continue;
+  async listFiles(
+    rootPath = "/",
+    include: (entry: DeviceFileEntry) => boolean = () => true,
+  ): Promise<DeviceFileEntry[]> {
+    const files: DeviceFileEntry[] = [];
+    const walk = async (path: string): Promise<void> => {
+      for (const item of await this.listDirectory(path)) {
+        if (!include(item)) continue;
+        if (item.isDirectory) {
+          await walk(item.relativePath);
+        } else {
+          files.push(item);
         }
-        if (entry.isDirectory !== false) continue;
-        const parsedSize =
-          typeof entry.size === "number" || typeof entry.size === "string"
-            ? Number(entry.size)
-            : Number.NaN;
-        const size =
-          Number.isFinite(parsedSize) && parsedSize >= 0 ? parsedSize : 0;
-        files.push({
-          relativePath: pathSegments.join("/"),
-          name: entry.name,
-          size,
-          ...(typeof entry.date === "string" && entry.date.length > 0
-            ? { modifiedAt: entry.date }
-            : {}),
-          isDirectory: false,
-        });
       }
     };
-
-    await walk(rootSegments);
+    await walk(rootPath);
     return files;
   }
 

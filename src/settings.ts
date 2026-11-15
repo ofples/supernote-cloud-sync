@@ -98,36 +98,16 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
           ),
       );
 
-    const browseReason = this.syncPlugin.isLoggedIn
-      ? null
-      : "Sign in to Supernote Cloud first.";
     new Setting(container)
-      .setName("Mirrored folders")
+      .setName("Browse Supernote")
       .setDesc(this.syncPlugin.mirroredFoldersDescription)
       .addButton((button) => {
         button
-          .setButtonText("Browse cloud")
-          .setDisabled(Boolean(browseReason))
+          .setButtonText("Browse files")
           .onClick(() =>
             this.syncPlugin.openCloudBrowser(() => this.display()),
           );
-        if (browseReason) {
-          button.setTooltip(browseReason);
-        }
       });
-    const deviceReason = this.syncPlugin.deviceDownloadBlockingReason;
-    new Setting(container)
-      .setName("Download from Supernote")
-      .setDesc(
-        deviceReason ??
-          "Download .note notebooks directly from your Supernote over Wi-Fi. No Cloud sign-in required.",
-      )
-      .addButton((button) =>
-        button
-          .setButtonText("Download from device")
-          .setDisabled(Boolean(deviceReason))
-          .onClick(() => this.syncPlugin.openDeviceDownload()),
-      );
     const syncReason = this.syncPlugin.syncBlockingReason;
     new Setting(container)
       .setName("Sync from Cloud")

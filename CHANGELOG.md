@@ -4,12 +4,12 @@ All notable changes to Supernote Cloud Sync are documented here.
 
 The project uses Semantic Versioning.
 
-## 1.0.5-wifi.1
+## 1.0.5-wifi.2
 
-- Download notebooks over Browse & Access into the existing Mirror using the
-  same Obsidian reader and paths as Cloud sync.
-- Keep device revisions when a later Cloud sync cannot verify that it has the
-  same notebook bytes. Offer explicit per-file selection of the Cloud version.
+- Unify Cloud and Wi-Fi access in one Supernote file browser.
+- Browse Wi-Fi folders and download a folder's `.note` descendants or an
+  individual notebook, with automatic desktop detection and manual IP fallback.
+- Keep Cloud mirroring, Sync from Cloud, and automatic Cloud sync behavior.
 
 ## 1.0.4 - 2026-07-28
 

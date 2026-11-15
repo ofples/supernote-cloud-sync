@@ -37,7 +37,11 @@ export default tseslint.config(
     },
   },
   {
-    files: ["benchmarks/**/*.cjs", "src/shared/desktop-command.ts"],
+    files: [
+      "benchmarks/**/*.cjs",
+      "src/device/device-discovery.ts",
+      "src/shared/desktop-command.ts",
+    ],
     rules: {
       "@typescript-eslint/no-require-imports": "off",
     },

@@ -97,6 +97,52 @@
   margin-block: 0 var(--size-4-3);
 }
 
+.supernote-sync-browser-sources {
+  display: flex;
+  gap: var(--size-4-2);
+  margin-block-end: var(--size-4-3);
+}
+
+.supernote-sync-browser-sources button[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--interactive-accent);
+}
+
+.supernote-sync-device-address {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  justify-content: space-between;
+  padding-block: var(--size-4-2);
+}
+
+.supernote-sync-browser-manual {
+  display: grid;
+  gap: var(--size-4-2);
+  max-width: 32rem;
+  padding: var(--size-4-3);
+}
+
+.supernote-sync-browser-manual p {
+  margin: 0;
+}
+.supernote-sync-browser-manual input {
+  width: 100%;
+}
+
+.supernote-sync-browser-manual-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--size-4-2);
+}
+
+.supernote-sync-device-scan-progress {
+  display: block;
+  margin-block-end: var(--size-4-2);
+  width: 100%;
+}
+
 .supernote-sync-browser-navigation {
   align-items: center;
   display: flex;
