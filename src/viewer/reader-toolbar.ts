@@ -1,4 +1,5 @@
 export type ReaderToolbarMode = "pager" | "grid";
+export type ReaderTheme = "light" | "dark";
 
 export type ReaderToolbarActionId =
   | "pages"
@@ -9,10 +10,12 @@ export type ReaderToolbarActionId =
   | "export-current"
   | "back"
   | "toggle-selection"
-  | "export-selected";
+  | "export-selected"
+  | "toggle-theme";
 
 export interface ReaderToolbarContext {
   mode: ReaderToolbarMode;
+  theme: ReaderTheme;
   selecting: boolean;
   selectedPages: number;
   canZoomOut: boolean;
@@ -40,7 +43,7 @@ export interface ReaderToolbarPresentation {
 export const READER_TOOLBAR_ACTION_CATALOG: Readonly<
   Record<ReaderToolbarActionId, { icon: string; label: string }>
 > = {
-  pages: { icon: "layout-grid", label: "Pages" },
+  pages: { icon: "layout-grid", label: "Page grid" },
   "zoom-out": { icon: "zoom-out", label: "Zoom out" },
   "zoom-in": { icon: "zoom-in", label: "Zoom in" },
   "copy-page": { icon: "copy", label: "Copy current page embed" },
@@ -52,6 +55,7 @@ export const READER_TOOLBAR_ACTION_CATALOG: Readonly<
     icon: "download",
     label: "Export selected pages",
   },
+  "toggle-theme": { icon: "moon", label: "Switch to dark mode" },
 };
 
 const READER_TOOLBAR_ACTION_IDS = Object.keys(
@@ -122,15 +126,26 @@ export const readerToolbarPresentation = (
         },
       ]
     : [];
+  const themeAction = action(
+    "toggle-theme",
+    state.theme === "dark" ? "sun" : "moon",
+    state.theme === "dark" ? "Switch to light mode" : "Switch to dark mode",
+  );
   const pagerActions = [
     catalogAction("pages"),
     ...zoomActions,
     catalogAction("copy-page"),
     catalogAction("copy-notebook"),
     catalogAction("export-current"),
+    themeAction,
   ];
   const gridActions = [
     catalogAction("back"),
+    ...zoomActions.map((zoomAction) => ({
+      ...zoomAction,
+      label:
+        zoomAction.id === "zoom-in" ? "Zoom in on pages" : "Zoom out on pages",
+    })),
     {
       ...catalogAction("toggle-selection"),
       ...(state.selecting
@@ -143,6 +158,7 @@ export const readerToolbarPresentation = (
       disabled: state.selectedPages === 0,
       badge: state.selectedPages,
     },
+    themeAction,
   ];
   const actions = state.mode === "grid" ? gridActions : pagerActions;
   return {

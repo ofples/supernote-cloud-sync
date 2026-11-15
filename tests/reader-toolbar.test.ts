@@ -5,126 +5,136 @@ import {
   readerToolbarIsCompact,
   readerToolbarNativeActionIdsForPhone,
   readerToolbarPresentation,
+  type ReaderToolbarState,
 } from "../src/viewer/reader-toolbar";
 
-describe("Reader toolbar presentation", () => {
-  it("shows the complete pager action group in a roomy pane", () => {
-    const presentation = readerToolbarPresentation({
-      mode: "pager",
-      compact: false,
-      selecting: false,
-      selectedPages: 0,
-      canZoomOut: false,
-      canZoomIn: true,
-      showZoomControls: true,
-    });
+const state = (
+  overrides: Partial<ReaderToolbarState> = {},
+): ReaderToolbarState => ({
+  mode: "pager",
+  theme: "light",
+  compact: false,
+  selecting: false,
+  selectedPages: 0,
+  canZoomOut: false,
+  canZoomIn: true,
+  showZoomControls: true,
+  ...overrides,
+});
 
-    expect(presentation.visibleActions.map((action) => action.id)).toEqual([
+describe("Reader toolbar presentation", () => {
+  it("shows pager actions and desktop zoom in a roomy pane", () => {
+    const presentation = readerToolbarPresentation(state());
+
+    expect(presentation.visibleActions.map(({ id }) => id)).toEqual([
       "pages",
       "zoom-out",
       "zoom-in",
       "copy-page",
       "copy-notebook",
       "export-current",
+      "toggle-theme",
     ]);
     expect(presentation.visibleActions.slice(1, 3)).toMatchObject([
       { id: "zoom-out", disabled: true },
       { id: "zoom-in", disabled: false },
     ]);
+    expect(presentation.visibleActions.at(-1)).toMatchObject({
+      icon: "moon",
+      label: "Switch to dark mode",
+    });
     expect(presentation.menuActions).toEqual([]);
   });
 
-  it("leaves zoom entirely to gestures on mobile", () => {
-    const presentation = readerToolbarPresentation({
-      mode: "pager",
-      compact: true,
-      selecting: false,
-      selectedPages: 0,
-      canZoomOut: true,
-      canZoomIn: true,
-      showZoomControls: false,
-    });
+  it("leaves pager zoom to gestures on mobile", () => {
+    const presentation = readerToolbarPresentation(
+      state({ compact: true, showZoomControls: false, canZoomOut: true }),
+    );
 
-    expect(presentation.menuActions.map((action) => action.id)).not.toContain(
+    expect(presentation.menuActions.map(({ id }) => id)).not.toContain(
       "zoom-out",
     );
-    expect(presentation.menuActions.map((action) => action.id)).not.toContain(
+    expect(presentation.menuActions.map(({ id }) => id)).not.toContain(
       "zoom-in",
     );
   });
 
   it("moves the complete pager action group into the compact menu", () => {
-    const presentation = readerToolbarPresentation({
-      mode: "pager",
-      compact: true,
-      selecting: false,
-      selectedPages: 0,
-      canZoomOut: false,
-      canZoomIn: true,
-      showZoomControls: true,
-    });
+    const presentation = readerToolbarPresentation(
+      state({ compact: true, canZoomOut: true }),
+    );
 
     expect(presentation.visibleActions).toEqual([]);
-    expect(presentation.menuActions.map((action) => action.id)).toEqual([
+    expect(presentation.menuActions.map(({ id }) => id)).toEqual([
       "pages",
       "zoom-out",
       "zoom-in",
       "copy-page",
       "copy-notebook",
       "export-current",
+      "toggle-theme",
     ]);
   });
 
-  it("shows contextual grid actions and the selected-page count", () => {
-    const presentation = readerToolbarPresentation({
-      mode: "grid",
-      compact: false,
-      selecting: true,
-      selectedPages: 3,
-      canZoomOut: false,
-      canZoomIn: true,
-      showZoomControls: true,
-    });
+  it("shows contextual grid zoom, selection, export count, and theme actions", () => {
+    const presentation = readerToolbarPresentation(
+      state({
+        mode: "grid",
+        selecting: true,
+        selectedPages: 3,
+        canZoomOut: false,
+      }),
+    );
 
-    expect(presentation.visibleActions).toEqual([
-      {
-        id: "back",
-        icon: "arrow-left",
-        label: "Back to page",
-        disabled: false,
-        badge: null,
-      },
-      {
-        id: "toggle-selection",
-        icon: "check",
-        label: "Done selecting pages",
-        disabled: false,
-        badge: null,
-      },
-      {
-        id: "export-selected",
-        icon: "download",
-        label: "Export selected (3)",
-        disabled: false,
-        badge: 3,
-      },
+    expect(presentation.visibleActions.map(({ id }) => id)).toEqual([
+      "back",
+      "zoom-out",
+      "zoom-in",
+      "toggle-selection",
+      "export-selected",
+      "toggle-theme",
     ]);
-    expect(presentation.menuActions).toEqual([]);
+    expect(presentation.visibleActions).toMatchObject([
+      { id: "back", label: "Back to page" },
+      { id: "zoom-out", label: "Zoom out on pages", disabled: true },
+      { id: "zoom-in", label: "Zoom in on pages", disabled: false },
+      { id: "toggle-selection", icon: "check", label: "Done selecting pages" },
+      { id: "export-selected", label: "Export selected (3)", badge: 3 },
+      { id: "toggle-theme", icon: "moon", label: "Switch to dark mode" },
+    ]);
+  });
+
+  it("keeps grid zoom in the compact phone menu and switches theme labels dynamically", () => {
+    const presentation = readerToolbarPresentation(
+      state({
+        mode: "grid",
+        theme: "dark",
+        compact: true,
+        canZoomOut: true,
+      }),
+    );
+
+    expect(presentation.menuActions.map(({ id }) => id)).toEqual([
+      "back",
+      "zoom-out",
+      "zoom-in",
+      "toggle-selection",
+      "export-selected",
+      "toggle-theme",
+    ]);
+    expect(presentation.menuActions.at(-1)).toMatchObject({
+      id: "toggle-theme",
+      icon: "sun",
+      label: "Switch to light mode",
+    });
   });
 
   it("keeps a zero badge on the disabled grid export action", () => {
-    const presentation = readerToolbarPresentation({
-      mode: "grid",
-      compact: false,
-      selecting: false,
-      selectedPages: 0,
-      canZoomOut: false,
-      canZoomIn: true,
-      showZoomControls: true,
-    });
+    const presentation = readerToolbarPresentation(state({ mode: "grid" }));
 
-    expect(presentation.visibleActions.at(-1)).toMatchObject({
-      id: "export-selected",
+    expect(
+      presentation.visibleActions.find(({ id }) => id === "export-selected"),
+    ).toMatchObject({
       label: "Export selected (0)",
       disabled: true,
       badge: 0,

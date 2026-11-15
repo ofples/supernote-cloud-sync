@@ -1,4 +1,5 @@
 import type { PairBaseline } from "./pair-sync-service";
+import type { ReaderTheme } from "../viewer/reader-toolbar";
 import {
   normalizePerformanceDiagnostics,
   type PerformanceDiagnosticsSnapshot,
@@ -29,6 +30,7 @@ export interface InstanceState {
   mirrorDirectories: Record<string, MirrorDirectoryState>;
   lastSendDestination: SendDestination | null;
   deviceAddress: string;
+  readerTheme: ReaderTheme | null;
   performanceDiagnostics: PerformanceDiagnosticsSnapshot;
 }
 
@@ -49,6 +51,7 @@ export const emptyInstanceState = (): InstanceState => ({
   mirrorDirectories: {},
   lastSendDestination: null,
   deviceAddress: "",
+  readerTheme: null,
   performanceDiagnostics: { active: [], recent: [] },
 });
 
@@ -145,6 +148,10 @@ const parseInstanceState = (value: unknown): InstanceState | null => {
   state.mirrorDirectories ??= {};
   state.deviceAddress =
     typeof value.deviceAddress === "string" ? value.deviceAddress : "";
+  state.readerTheme =
+    value.readerTheme === "light" || value.readerTheme === "dark"
+      ? value.readerTheme
+      : null;
   state.performanceDiagnostics = normalizePerformanceDiagnostics(
     value.performanceDiagnostics,
   );

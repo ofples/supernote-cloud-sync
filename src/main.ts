@@ -621,6 +621,11 @@ export default class SupernoteSyncPlugin extends Plugin {
           getTranscriptionAvailability: () =>
             this.getTranscriptionAvailability(),
           getTargetFolder: () => this.data.settings.targetFolder,
+          getReaderTheme: () => this.instanceState.readerTheme,
+          saveReaderTheme: (theme) => {
+            this.instanceState.readerTheme = theme;
+            this.instanceStateStore.save(this.instanceState);
+          },
           exportPages: (rawNotePath, options, displayedSession) =>
             this.exportLocalPages(rawNotePath, options, displayedSession),
           getExportDefaults: (rawNotePath) =>

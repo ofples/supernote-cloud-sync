@@ -28,14 +28,24 @@ describe("submission polish", () => {
     expect(main).not.toContain("Unofficial Supernote by Ratta Integration");
   });
 
-  it("derives all reader chrome colours from Obsidian theme roles", async () => {
+  it("uses Obsidian theme roles by default and scopes explicit reader themes", async () => {
     const styles = await source("../styles.css");
-    const readerStyles = styles.slice(styles.indexOf(".supernote-note-view"));
+    const defaultReaderStyles = styles.match(
+      /\.supernote-note-view\s*\{([^}]*)\}/,
+    )?.[1];
 
-    expect(readerStyles).toContain("--supernote-reader-surface:");
-    expect(readerStyles).toContain("--supernote-reader-chrome:");
-    expect(readerStyles).not.toMatch(
+    expect(defaultReaderStyles).toContain(
+      "--supernote-reader-surface: var(--background-primary)",
+    );
+    expect(defaultReaderStyles).toContain("--supernote-reader-chrome:");
+    expect(defaultReaderStyles).not.toMatch(
       /#111|#f5f5f5|#333|rgb\(20 20 20\s*\/\s*72%\)/,
+    );
+    expect(styles).toContain(
+      '.supernote-reader.has-theme-override[data-reader-theme="light"]',
+    );
+    expect(styles).toContain(
+      '.supernote-reader.has-theme-override[data-reader-theme="dark"]',
     );
   });
 

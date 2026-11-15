@@ -91,8 +91,12 @@ folder when you need writable content.
 - Turn pages by scrolling, swiping, clicking, or using the arrow keys.
 - Pinch to zoom on touch devices, use Ctrl/Cmd-wheel on desktop, and drag to pan
   while zoomed.
+- Use the sun or moon in the reader toolbar to switch the reader between light
+  and dark. The reader follows Obsidian until you choose a mode, then remembers
+  your choice on this installation.
 - Jump through a virtualized thumbnail grid that stays responsive on large
-  notebooks.
+  notebooks. Use the zoom controls in Pages to enlarge the previews by reducing
+  the number of columns. Previews render at a resolution suited to their size.
 - Long-press or enter selection mode to choose multiple pages for export.
 - Support right-to-left paging and reduced-motion preferences.
 - Use a compact, touch-friendly toolbar on narrow screens.

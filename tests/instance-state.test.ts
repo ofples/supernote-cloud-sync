@@ -29,6 +29,7 @@ describe("InstanceStateStore", () => {
     const state = {
       ...emptyInstanceState(),
       sessionToken: "secret",
+      readerTheme: "light" as const,
       autoSyncMinutes: 30,
       runAutomationsOnThisDevice: true,
       lastSendDestination: {

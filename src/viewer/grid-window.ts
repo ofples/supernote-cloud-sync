@@ -3,19 +3,24 @@ export interface GridWindowInput {
   scrollTop: number;
   viewportHeight: number;
   viewportWidth: number;
+  zoomStep?: number;
 }
 
 export interface GridWindowPlan {
   cardHeight: number;
+  cardWidth: number;
   columns: number;
   contentHeight: number;
   endPage: number;
   endRow: number;
+  firstVisiblePage: number;
+  maxZoomStep: number;
   mountedPages: number;
   offsetTop: number;
   rowHeight: number;
   startPage: number;
   startRow: number;
+  zoomStep: number;
 }
 
 const CARD_ASPECT_HEIGHT = 4 / 3;
@@ -38,13 +43,20 @@ export const planGridWindow = ({
   scrollTop,
   viewportHeight,
   viewportWidth,
+  zoomStep = 0,
 }: GridWindowInput): GridWindowPlan => {
   const safePageCount = Math.max(0, Math.trunc(pageCount));
   const availableWidth = Math.max(1, viewportWidth - PADDING_X * 2);
-  const columns = Math.max(
+  const defaultColumns = Math.max(
     1,
     Math.floor((availableWidth + GAP) / (MIN_CARD_WIDTH + GAP)),
   );
+  const maxZoomStep = defaultColumns - 1;
+  const safeZoomStep = Math.min(
+    maxZoomStep,
+    Math.max(0, Math.trunc(Number.isFinite(zoomStep) ? zoomStep : 0)),
+  );
+  const columns = defaultColumns - safeZoomStep;
   const cardWidth = Math.max(
     1,
     (availableWidth - GAP * (columns - 1)) / columns,
@@ -79,12 +91,19 @@ export const planGridWindow = ({
     contentHeight,
     endPage,
     endRow,
+    firstVisiblePage:
+      safePageCount === 0
+        ? 0
+        : Math.min(safePageCount, firstVisibleRow * columns + 1),
+    maxZoomStep,
     mountedPages:
       startPage === 0 || endPage < startPage ? 0 : endPage - startPage + 1,
     offsetTop: PADDING_TOP + startRow * rowHeight,
     rowHeight,
     startPage,
     startRow,
+    zoomStep: safeZoomStep,
+    cardWidth,
   };
 };
 
@@ -100,12 +119,13 @@ export const gridScrollTopForPage = (
   pageNumber: number,
   viewportHeight: number,
   plan: Pick<GridWindowPlan, "cardHeight" | "columns" | "rowHeight">,
+  alignment: "start" | "center" = "center",
 ): number => {
   const row = Math.floor((Math.max(1, pageNumber) - 1) / plan.columns);
+  const rowTop = PADDING_TOP + row * plan.rowHeight;
+  if (alignment === "start") return Math.max(0, rowTop);
   return Math.max(
     0,
-    PADDING_TOP +
-      row * plan.rowHeight -
-      Math.max(0, viewportHeight - plan.cardHeight) / 2,
+    rowTop - Math.max(0, viewportHeight - plan.cardHeight) / 2,
   );
 };

@@ -4,6 +4,13 @@ All notable changes to Supernote Cloud Sync are documented here.
 
 The project uses Semantic Versioning.
 
+## 1.0.5-wifi.3
+
+- Add reader-only light and dark appearance controls, following Obsidian's theme
+  until changed and keeping page and grid previews consistent.
+- Add zoom controls to the compact page-grid menu on mobile while preserving
+  pager gesture zoom.
+
 ## 1.0.5-wifi.2
 
 - Unify Cloud and Wi-Fi access in one Supernote file browser.

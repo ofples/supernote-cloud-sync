@@ -53,6 +53,7 @@ import {
   gridPageNumbers,
   gridScrollTopForPage,
   planGridWindow,
+  type GridWindowPlan,
 } from "./grid-window";
 import {
   ReaderFrameBatcher,
@@ -68,6 +69,7 @@ import {
 } from "./reader-viewport";
 import { displayCanvasBackingSize } from "./display-canvas-size";
 import type {
+  ReaderTheme,
   ReaderToolbarActionId,
   ReaderToolbarContext,
 } from "./reader-toolbar";
@@ -100,6 +102,8 @@ interface NoteReaderOptions {
   session: NotebookSessionLease;
   getTranscriptionAvailability: () => TranscriptionAvailability;
   getTargetFolder: () => string;
+  initialThemeOverride: ReaderTheme | null;
+  saveReaderTheme: (theme: ReaderTheme) => void;
   exportPages: ViewerExporter;
   getExportDefaults: ViewerExportDefaults;
   initialPage?: number;
@@ -177,6 +181,9 @@ export class NoteReader {
   private gridWindowKey = "";
   private gridFrame: number | null = null;
   private gridResizeObserver: ResizeObserver | null = null;
+  private gridRenderAbort: AbortController | null = null;
+  private gridZoomStep = 0;
+  private gridMaxZoomStep = 0;
   private gridSelecting = false;
   private gridLongPressTimer: number | null = null;
   private gridLongPressOrigin: { x: number; y: number } | null = null;
@@ -212,6 +219,7 @@ export class NoteReader {
   private initialPagePreparationDidFail = false;
   private pageDisplayBounds: { width: number; height: number } | null = null;
   private toolbarNotificationsEnabled = false;
+  private readerThemeOverride: ReaderTheme | null;
 
   constructor(private readonly options: NoteReaderOptions) {
     this.state = new NoteViewerState(
@@ -231,6 +239,8 @@ export class NoteReader {
     this.root = options.container.createDiv({
       cls: "supernote-reader",
     });
+    this.readerThemeOverride = options.initialThemeOverride;
+    this.syncReaderTheme();
     this.motionMedia =
       window.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
     this.frameBatcher = new ReaderFrameBatcher(
@@ -301,13 +311,28 @@ export class NoteReader {
     return this.initialPagePreparationDidFail;
   }
 
+  get themeOverride(): ReaderTheme | null {
+    return this.readerThemeOverride;
+  }
+
+  private get readerTheme(): ReaderTheme {
+    return this.root.dataset.readerTheme === "dark" ? "dark" : "light";
+  }
+
   get toolbarContext(): ReaderToolbarContext {
     return {
       mode: this.viewMode,
       selecting: this.gridSelecting,
       selectedPages: this.state.selectedPages.length,
-      canZoomOut: this.viewportTransform.canZoomOut,
-      canZoomIn: this.viewportTransform.canZoomIn,
+      canZoomOut:
+        this.viewMode === "grid"
+          ? this.gridZoomStep > 0
+          : this.viewportTransform.canZoomOut,
+      canZoomIn:
+        this.viewMode === "grid"
+          ? this.gridZoomStep < this.gridMaxZoomStep
+          : this.viewportTransform.canZoomIn,
+      theme: this.readerTheme,
     };
   }
 
@@ -335,6 +360,12 @@ export class NoteReader {
         break;
       case "zoom-in":
         this.changeZoomByStep(1);
+        break;
+      case "toggle-theme":
+        this.readerThemeOverride =
+          this.readerTheme === "dark" ? "light" : "dark";
+        this.syncReaderTheme();
+        this.options.saveReaderTheme(this.readerThemeOverride);
         break;
       case "copy-page":
         void this.copyCurrentPageEmbed();
@@ -1059,6 +1090,7 @@ export class NoteReader {
   }
 
   private readonly handleEnvironmentChange = (): void => {
+    this.syncReaderTheme();
     const previousRtl = this.rtl;
     this.refreshMotionPreferences();
     if (previousRtl !== this.rtl && this.viewMode === "pager") {
@@ -1067,6 +1099,21 @@ export class NoteReader {
       this.writeTrackPosition(-100, 0);
     }
   };
+
+  private syncReaderTheme(): void {
+    const { body, documentElement } = this.root.ownerDocument;
+    const dark =
+      body.hasClass("theme-dark") || documentElement.hasClass("theme-dark");
+    const theme = this.readerThemeOverride ?? (dark ? "dark" : "light");
+    this.root.toggleClass(
+      "has-theme-override",
+      this.readerThemeOverride !== null,
+    );
+    if (this.root.dataset.readerTheme !== theme) {
+      this.root.dataset.readerTheme = theme;
+      this.notifyToolbarChanged();
+    }
+  }
 
   private refreshMotionPreferences(): void {
     const documentElement = this.root.ownerDocument.documentElement;
@@ -1287,6 +1334,10 @@ export class NoteReader {
   }
 
   private changeZoomByStep(direction: -1 | 1): void {
+    if (this.viewMode === "grid") {
+      this.setGridZoom(this.gridZoomStep + direction);
+      return;
+    }
     if (this.activeTransition !== null) {
       return;
     }
@@ -1297,6 +1348,10 @@ export class NoteReader {
   }
 
   private returnToFit(): void {
+    if (this.viewMode === "grid") {
+      this.setGridZoom(0);
+      return;
+    }
     if (this.activeTransition !== null) {
       return;
     }
@@ -1897,12 +1952,7 @@ export class NoteReader {
       if (!grid) {
         return;
       }
-      const geometry = planGridWindow({
-        pageCount: this.state.pageCount,
-        scrollTop: 0,
-        viewportHeight: grid.clientHeight,
-        viewportWidth: grid.clientWidth,
-      });
+      const geometry = this.planGrid(grid, 0);
       if (this.gridSpacer) {
         this.gridSpacer.style.height = `${geometry.contentHeight}px`;
       }
@@ -1915,6 +1965,47 @@ export class NoteReader {
     });
   }
 
+  private planGrid(
+    grid: HTMLElement,
+    scrollTop = grid.scrollTop,
+    zoomStep = this.gridZoomStep,
+  ): GridWindowPlan {
+    return planGridWindow({
+      pageCount: this.state.pageCount,
+      scrollTop,
+      viewportHeight: grid.clientHeight,
+      viewportWidth: grid.clientWidth,
+      zoomStep,
+    });
+  }
+
+  private setGridZoom(zoomStep: number): void {
+    const grid = this.grid;
+    const spacer = this.gridSpacer;
+    if (!grid || !spacer) {
+      return;
+    }
+    const current = this.planGrid(grid);
+    const next = this.planGrid(grid, grid.scrollTop, zoomStep);
+    if (next.zoomStep === current.zoomStep) {
+      return;
+    }
+    this.gridZoomStep = next.zoomStep;
+    spacer.style.height = `${next.contentHeight}px`;
+    if (grid.scrollTop > 0) {
+      grid.scrollTop = Math.ceil(
+        gridScrollTopForPage(
+          current.firstVisiblePage,
+          grid.clientHeight,
+          next,
+          "start",
+        ),
+      );
+    }
+    this.renderGridWindow(true);
+    this.notifyToolbarChanged();
+  }
+
   private renderGridWindow(force = false): void {
     const grid = this.grid;
     const spacer = this.gridSpacer;
@@ -1922,17 +2013,30 @@ export class NoteReader {
     if (!grid || !spacer || !windowElement) {
       return;
     }
-    const plan = planGridWindow({
-      pageCount: this.state.pageCount,
-      scrollTop: grid.scrollTop,
-      viewportHeight: grid.clientHeight,
-      viewportWidth: grid.clientWidth,
-    });
+    const plan = this.planGrid(grid);
+    if (
+      this.gridZoomStep !== plan.zoomStep ||
+      this.gridMaxZoomStep !== plan.maxZoomStep
+    ) {
+      this.gridZoomStep = plan.zoomStep;
+      this.gridMaxZoomStep = plan.maxZoomStep;
+      this.notifyToolbarChanged();
+    }
+    const pixelRatio = Math.min(
+      2,
+      Math.max(1, grid.ownerDocument.defaultView?.devicePixelRatio ?? 1),
+    );
+    // Group nearby sizes so small pane resizes can reuse the same previews.
+    const previewWidth = Math.min(
+      Platform.isMobile ? 768 : 1280,
+      Math.max(240, Math.ceil((plan.cardWidth * pixelRatio) / 32) * 32),
+    );
     const key = [
       plan.startPage,
       plan.endPage,
       plan.columns,
       Math.round(plan.cardHeight),
+      previewWidth,
     ].join(":");
     spacer.style.height = `${plan.contentHeight}px`;
     if (!force && key === this.gridWindowKey) {
@@ -1940,6 +2044,9 @@ export class NoteReader {
     }
     this.gridWindowKey = key;
     const generation = ++this.gridGeneration;
+    this.gridRenderAbort?.abort();
+    const render = new AbortController();
+    this.gridRenderAbort = render;
     for (const canvas of windowElement.querySelectorAll("canvas")) {
       this.releaseCanvasResource(canvas, false);
     }
@@ -1950,6 +2057,8 @@ export class NoteReader {
       "--supernote-reader-grid-card-height",
       `${plan.cardHeight}px`,
     );
+    const previews: Array<{ canvas: HTMLCanvasElement; pageNumber: number }> =
+      [];
     for (const pageNumber of gridPageNumbers(plan)) {
       const card = windowElement.createEl("button", {
         cls:
@@ -1977,7 +2086,24 @@ export class NoteReader {
         cls: "supernote-reader-thumbnail-check",
       });
       setIcon(check, "check");
-      void this.renderThumbnail(canvas, pageNumber, generation);
+      previews.push({ canvas, pageNumber });
+    }
+    // Readable pages in view should finish before rows kept above the viewport.
+    const firstVisibleIndex = Math.max(
+      0,
+      plan.firstVisiblePage - plan.startPage,
+    );
+    for (const { canvas, pageNumber } of [
+      ...previews.slice(firstVisibleIndex),
+      ...previews.slice(0, firstVisibleIndex),
+    ]) {
+      void this.renderThumbnail(
+        canvas,
+        pageNumber,
+        previewWidth,
+        generation,
+        render.signal,
+      );
     }
     this.updateSessionView();
   }
@@ -2083,6 +2209,8 @@ export class NoteReader {
 
   private destroyGridResources(): void {
     this.gridGeneration += 1;
+    this.gridRenderAbort?.abort();
+    this.gridRenderAbort = null;
     if (this.gridFrame !== null) {
       window.cancelAnimationFrame(this.gridFrame);
       this.gridFrame = null;
@@ -2108,12 +2236,16 @@ export class NoteReader {
   private async renderThumbnail(
     canvas: HTMLCanvasElement,
     pageNumber: number,
+    width: number,
     generation: number,
+    signal: AbortSignal,
   ): Promise<void> {
     try {
       const handle = await this.options.session.thumbnailBitmap(
         pageNumber,
-        240,
+        width,
+        "thumbnail",
+        signal,
       );
       try {
         const bitmap = handle.bitmap;
@@ -2139,7 +2271,9 @@ export class NoteReader {
         handle.release();
       }
     } catch {
-      canvas.addClass("is-error");
+      if (!signal.aborted && generation === this.gridGeneration) {
+        canvas.addClass("is-error");
+      }
     }
   }
 

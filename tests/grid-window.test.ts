@@ -54,4 +54,56 @@ describe("planGridWindow", () => {
     expect(gridPageNumbers(centered)).toContain(500);
     expect(centered.startPage).toBeGreaterThan(400);
   });
+
+  it("preserves four columns at wide width and zooms by one column per step", () => {
+    const base = planGridWindow({
+      pageCount: 1_000,
+      scrollTop: 0,
+      viewportHeight: 700,
+      viewportWidth: 800,
+    });
+    const zoomed = planGridWindow({
+      pageCount: 1_000,
+      scrollTop: 0,
+      viewportHeight: 700,
+      viewportWidth: 800,
+      zoomStep: 1,
+    });
+
+    expect(base.columns).toBe(4);
+    expect(base.zoomStep).toBe(0);
+    expect(base.maxZoomStep).toBe(3);
+    expect(zoomed.columns).toBe(3);
+    expect(zoomed.cardWidth).toBeGreaterThan(base.cardWidth);
+  });
+
+  it("clamps zoom steps and keeps the grid window anchored to visible pages", () => {
+    const zoomed = planGridWindow({
+      pageCount: 1_000,
+      scrollTop: 20_000,
+      viewportHeight: 720,
+      viewportWidth: 800,
+      zoomStep: 999,
+    });
+
+    expect(zoomed.zoomStep).toBe(zoomed.maxZoomStep);
+    expect(zoomed.columns).toBe(1);
+    expect(zoomed.firstVisiblePage).toBeGreaterThan(1);
+    expect(zoomed.startPage).toBeLessThanOrEqual(zoomed.firstVisiblePage);
+    expect(zoomed.endPage).toBeGreaterThanOrEqual(zoomed.firstVisiblePage);
+    expect(zoomed.mountedPages).toBeLessThan(1_000);
+  });
+
+  it("supports start alignment for page navigation", () => {
+    const geometry = planGridWindow({
+      pageCount: 100,
+      scrollTop: 0,
+      viewportHeight: 700,
+      viewportWidth: 800,
+    });
+
+    expect(gridScrollTopForPage(9, 700, geometry, "start")).toBe(
+      geometry.rowHeight * 2 + 68,
+    );
+  });
 });

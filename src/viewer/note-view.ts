@@ -30,6 +30,7 @@ import {
   readerToolbarIsCompact,
   readerToolbarNativeActionIdsForPhone,
   readerToolbarPresentation,
+  type ReaderTheme,
   type ReaderToolbarActionId,
   type ReaderToolbarContext,
   type ReaderToolbarPresentation,
@@ -62,6 +63,8 @@ interface NoteViewDependencies {
   copyDiagnostics: () => Promise<void>;
   getTranscriptionAvailability: () => TranscriptionAvailability;
   getTargetFolder: () => string;
+  getReaderTheme: () => ReaderTheme | null;
+  saveReaderTheme: (theme: ReaderTheme) => void;
   exportPages: ViewerExporter;
   getExportDefaults: ViewerExportDefaults;
 }
@@ -163,7 +166,7 @@ export class SupernoteNoteView extends FileView {
     const presentation = readerToolbarPresentation({
       ...context,
       compact: this.readerToolbarCompact,
-      showZoomControls: !Platform.isMobile,
+      showZoomControls: context.mode === "grid" || !Platform.isMobile,
     });
     this.currentReaderToolbarPresentation = presentation;
     for (const action of presentation.visibleActions) {
@@ -473,6 +476,11 @@ export class SupernoteNoteView extends FileView {
         getTranscriptionAvailability:
           this.dependencies.getTranscriptionAvailability,
         getTargetFolder: this.dependencies.getTargetFolder,
+        initialThemeOverride:
+          sameNotebook && previous
+            ? previous.themeOverride
+            : this.dependencies.getReaderTheme(),
+        saveReaderTheme: this.dependencies.saveReaderTheme,
         exportPages: this.dependencies.exportPages,
         getExportDefaults: this.dependencies.getExportDefaults,
         initialPage: handoff.currentPage,

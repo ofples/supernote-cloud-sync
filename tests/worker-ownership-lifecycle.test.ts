@@ -68,7 +68,9 @@ describe("worker-owned notebook boundary", () => {
     ).not.toContain("file.path");
     expect(runtime).not.toContain("applyDarkDisplayTheme");
     expect(runtime).not.toContain("decodedPages");
-    expect(styles).toContain(".theme-dark .supernote-reader-canvas");
+    expect(styles).toContain(
+      '.supernote-reader[data-reader-theme="dark"] .supernote-reader-canvas',
+    );
     expect(styles).toContain(".supernote-reader-staging");
     expect(
       styles.match(/\.supernote-reader-canvas\s*\{([^}]*)\}/)?.[1],
