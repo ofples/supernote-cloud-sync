@@ -5,12 +5,13 @@ import {
   describeMirroredFolders,
   matchesUncoveredEntrySnapshot,
   mirroredVaultFolderPaths,
+  removeMirroredFolder,
   selectMirroredFolder,
   syncedVaultFolderPaths,
   uncoveredEntriesAfterRemovingFolder,
 } from "../src/ui/mirrored-folder-policy";
 
-const folder = (directoryId: string, remotePath: string) => ({
+const folder = (directoryId: string | null, remotePath: string) => ({
   directoryId,
   remotePath,
 });
@@ -68,6 +69,43 @@ describe("Mirrored folder policy", () => {
     ).toEqual([folder("note", "/Note")]);
   });
 
+  it("deduplicates normalized paths and lets the root cover every path", () => {
+    expect(
+      selectMirroredFolder(
+        [folder("old", "Note/Journal")],
+        folder("new", "/Note//Journal/"),
+      ),
+    ).toEqual([folder("new", "/Note/Journal")]);
+    expect(
+      selectMirroredFolder(
+        [folder("child", "/Note/Journal")],
+        folder("root", "/"),
+      ),
+    ).toEqual([folder("root", "/")]);
+  });
+
+  it("removes path-only selections by exact normalized path only", () => {
+    const folders = [
+      folder(null, "/Note"),
+      folder(null, "/Note/Journal"),
+      folder("cloud-id", "/Document"),
+    ];
+    expect(removeMirroredFolder(folders, folder(null, "Note/"))).toEqual([
+      folder(null, "/Note/Journal"),
+      folder("cloud-id", "/Document"),
+    ]);
+  });
+
+  it("keeps the known Cloud ID when the same folder is selected from Wi-Fi", () => {
+    const saved = [
+      folder("cloud-id", "/Note/Daily"),
+      folder(null, "/Note/Journal"),
+    ];
+    expect(selectMirroredFolder(saved, folder(null, "Note/Daily/"))).toEqual(
+      saved,
+    );
+  });
+
   it("finds only copies uncovered by the remaining Mirrored folders", () => {
     expect(
       uncoveredEntriesAfterRemovingFolder({
@@ -121,7 +159,7 @@ describe("Mirrored folder policy", () => {
 
   it("summarizes the selected roots without listing their descendants", () => {
     expect(describeMirroredFolders([])).toBe(
-      "No folders mirrored yet. Browse Supernote Cloud to choose one.",
+      "No folders saved yet. Browse Supernote to choose one.",
     );
     expect(describeMirroredFolders([folder("note", "/Note")])).toBe(
       "1 folder mirrored: Note.",

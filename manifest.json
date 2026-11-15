@@ -1,7 +1,7 @@
 {
   "id": "supernote-cloud-sync",
   "name": "Supernote Cloud Sync",
-  "version": "1.0.5-wifi.3",
+  "version": "1.0.5-wifi.4",
   "minAppVersion": "1.7.2",
   "description": "Mirror Supernote Cloud or download notebooks over Wi-Fi. Read, embed, export, and transcribe notebooks in Obsidian.",
   "author": "raaneem",

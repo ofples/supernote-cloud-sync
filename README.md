@@ -15,9 +15,10 @@ by Ratta.
 ## Browse Supernote files
 
 The Sync settings and **Download from Supernote (Wi-Fi)** command open the same
-file browser. Choose **Cloud** or **Wi-Fi** in the browser. Cloud browsing and
-Mirror selection continue to use Supernote Cloud; Cloud sign-in is required for
-those actions.
+file browser. Choose **Cloud** or **Wi-Fi** in the browser. The Browse row shows
+the folders saved in the shared Mirror list. Add folders from either source to
+that list, then use **Sync from Cloud** or **Sync from Wi-Fi** to retrieve their
+contents.
 
 For Wi-Fi access, connect the Supernote and Obsidian device to the same network
 and open **Browse & Access** on the Supernote. On desktop, the browser detects
@@ -25,12 +26,14 @@ the device automatically and shows progress while it searches. Choose **Enter IP
 address** during or after the search to use the address shown by Browse &
 Access. Mobile uses the address entered manually.
 
-Click a folder to navigate it. Use **Download folder** to download its `.note`
-notebooks and descendants into the existing Mirror, preserving their folder
-hierarchy. Select an individual notebook to download and open it. Wi-Fi access
-requires no Cloud sign-in, does not upload files or propagate deletions, and
-skips the Paired folder. The saved device address is local to this Obsidian
-installation.
+Click a folder to navigate it. Use **Mirror** to add it to the shared Mirror
+list and mirror it from Wi-Fi the first time. Later, either source action uses
+the same saved folder selection. Cloud resolves Wi-Fi selections by exact path;
+a folder may be reported missing if it has not yet been uploaded to Cloud. Wi-Fi
+mirrors `.note` files only, is read-only, and does not propagate deletions.
+Select an individual notebook to download and open it. Wi-Fi access requires no
+Cloud sign-in and skips the Paired folder. The saved device address is local to
+this Obsidian installation.
 
 **Sync from Cloud** and automatic sync use Supernote Cloud. Cloud sync keeps a
 Wi-Fi revision when the Cloud copy is missing or differs from that revision.
@@ -47,8 +50,8 @@ development on [Ko-fi](https://ko-fi.com/raaneem).
 
 - **Direct Cloud mirror** — browse Supernote Cloud and mirror the files and
   folders you choose while preserving their hierarchy.
-- **Wi-Fi file access** — browse and download notebooks directly from a nearby
-  Supernote through the same file browser, without Cloud sign-in.
+- **Wi-Fi file access** — browse and mirror selected `.note` notebooks directly
+  from a nearby Supernote through the same file browser, without Cloud sign-in.
 - **Native notebook reader** — open `.note` files inside Obsidian with smooth
   paging, swipe gestures, zoom, pan, keyboard navigation, and a fast thumbnail
   grid.
@@ -233,9 +236,9 @@ Supernote Cloud Sync.
 2. In Setup, sign in to your Supernote Cloud account and enter the verification
    code sent by Supernote.
 3. Choose the local Mirror folder.
-4. Open **Browse files**, choose **Cloud**, and select the folders you want to
-   mirror. Choose **Wi-Fi** to browse a nearby device instead.
-5. Run **Sync from Cloud**.
+4. Open **Browse files**, choose **Cloud** or **Wi-Fi**, and add folders to the
+   shared Mirror list.
+5. Run **Sync from Cloud** or **Sync from Wi-Fi**. Automatic sync uses Cloud.
 
 The Supernote Cloud session token stays device-local. The Wi-Fi device address
 is also saved locally on the Obsidian installation where it was entered.
@@ -244,8 +247,11 @@ is also saved locally on the Obsidian installation where it was entered.
 
 ### Mirror
 
-Mirror downloads selected Cloud folders into the configured vault folder. Cloud
-updates replace unchanged mirrored copies. When a Cloud file disappears, its
+Mirror downloads selected folders into the configured vault folder. The folder
+list is shared between Cloud and Wi-Fi. Cloud updates replace unchanged mirrored
+copies; Wi-Fi downloads `.note` files only and is read-only, without deletions.
+Cloud resolves Wi-Fi selections by exact path and may report them missing until
+they are uploaded. Automatic sync uses Cloud. When a Cloud file disappears, its
 unchanged mirrored copy moves to the trash configured in Obsidian.
 
 Do not edit mirrored files as a way to upload changes. Treat the Mirror as a

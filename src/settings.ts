@@ -60,7 +60,7 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
   private renderSync(container: HTMLElement): void {
     new Setting(container).setName("Sync").setHeading();
     new Setting(container)
-      .setName("Last sync")
+      .setName("Last Cloud sync")
       .setDesc(
         this.syncPlugin.lastSyncAt
           ? `${syncOutcomeLabel(this.syncPlugin.lastSyncOutcome)} — ${new Date(
@@ -69,7 +69,7 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
           : syncOutcomeLabel(this.syncPlugin.lastSyncOutcome),
       );
     new Setting(container)
-      .setName("Automatic sync")
+      .setName("Automatic Cloud sync")
       .setDesc("Minutes between syncs. Use 0 to turn it off.")
       .addText((text) => {
         text.inputEl.type = "number";
@@ -99,7 +99,7 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
       );
 
     new Setting(container)
-      .setName("Browse Supernote")
+      .setName("Mirrored folders")
       .setDesc(this.syncPlugin.mirroredFoldersDescription)
       .addButton((button) => {
         button
@@ -109,11 +109,11 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
           );
       });
     const syncReason = this.syncPlugin.syncBlockingReason;
+    const wifiReason = this.syncPlugin.wifiMirrorBlockingReason;
     new Setting(container)
-      .setName("Sync from Cloud")
+      .setName("Mirror")
       .setDesc(
-        syncReason ??
-          "Download Mirror changes and synchronize the optional Paired folder.",
+        "Cloud sync downloads Mirror changes and synchronizes the optional Paired folder. Wi-Fi sync downloads .note files from the shared Mirror list.",
       )
       .addButton((button) => {
         button
@@ -125,9 +125,14 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
             await this.syncPlugin.syncMirroredNotebooks();
             this.display();
           });
-        if (syncReason) {
-          button.setTooltip(syncReason);
-        }
+        if (syncReason) button.setTooltip(syncReason);
+      })
+      .addButton((button) => {
+        button
+          .setButtonText("Sync from Wi-Fi")
+          .setDisabled(Boolean(wifiReason))
+          .onClick(() => this.syncPlugin.openWifiMirror(() => this.display()));
+        if (wifiReason) button.setTooltip(wifiReason);
       });
   }
 

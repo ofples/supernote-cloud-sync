@@ -19,7 +19,10 @@ export type OpenCloudFile = (
 export interface DeviceBrowserSession {
   listDirectory(directoryId: string): Promise<CloudItem[]>;
   openFile: OpenCloudFile;
-  downloadFolder: MirrorCloudFolder;
+  mirrorFolder: MirrorCloudFolder;
+  syncMirrors: () => Promise<boolean>;
+  folderStatus(remotePath: string): "not-synced" | "mirrored" | "included";
+  hasSavedMirrors(): boolean;
 }
 export interface DeviceBrowserOptions {
   savedAddress: string;
@@ -29,6 +32,7 @@ export interface DeviceBrowserOptions {
     onProgress: (progress: { checked: number; total: number }) => void,
   ): Promise<string | null>;
   connect(address: string, signal: AbortSignal): Promise<DeviceBrowserSession>;
+  syncDeviceOnConnect?: boolean;
 }
 export type MirrorCloudFolder = (
   directoryId: string,
@@ -38,11 +42,11 @@ export interface StopMirroringPreview {
   remoteIds: string[];
 }
 export type PreviewStopMirroringFolder = (
-  directoryId: string,
+  directoryId: string | null,
   remotePath: string,
 ) => Promise<StopMirroringPreview>;
 export type StopMirroringFolder = (
-  directoryId: string,
+  directoryId: string | null,
   remotePath: string,
   preview: StopMirroringPreview,
 ) => Promise<void>;
@@ -66,6 +70,8 @@ const STATUS_LABELS: Record<CloudBrowserSyncStatus, string> = {
   "device-version": "Device copy kept",
   "writable-sync": "Paired folder",
 };
+
+const SAVED_DEVICE_MIRRORS = "saved-device-mirrors";
 
 interface Location {
   id: string;
@@ -120,10 +126,10 @@ class StopMirroringConfirmationModal extends Modal {
     this.contentEl.createEl("p", {
       text:
         this.fileCount === 0
-          ? `${this.remotePath} will no longer receive Cloud updates. No downloaded files need to be removed.`
+          ? `${this.remotePath} will no longer receive updates from Cloud or your Supernote. No downloaded files need to be removed.`
           : `${this.fileCount} downloaded file${
               this.fileCount === 1 ? "" : "s"
-            } from ${this.remotePath} will move to Obsidian Trash. Files covered by another Mirrored folder will remain.`,
+            } from ${this.remotePath} will move to Obsidian Trash. Files covered by another mirrored folder from Cloud or your Supernote will remain.`,
     });
     const actions = this.contentEl.createDiv({
       cls: "supernote-sync-confirm-actions",
@@ -186,6 +192,7 @@ export class FolderPickerModal extends Modal {
   private deviceSession: DeviceBrowserSession | undefined;
   private deviceAddress = "";
   private deviceAbort: AbortController | undefined;
+  private autoSyncStarted = false;
 
   constructor(
     app: App,
@@ -215,6 +222,7 @@ export class FolderPickerModal extends Modal {
       : "cloud";
     this.deviceSession = undefined;
     this.deviceAddress = "";
+    this.autoSyncStarted = false;
     this.modalEl.addClass("supernote-sync-browser-modal");
     this.modalEl.toggleClass("is-mobile", Platform.isMobile);
     this.contentEl.empty();
@@ -529,6 +537,11 @@ export class FolderPickerModal extends Modal {
       this.progressEl.hidden = true;
       this.progressEl.empty();
       this.renderDeviceAddressControl();
+      if (this.options.device.syncDeviceOnConnect && !this.autoSyncStarted) {
+        this.autoSyncStarted = true;
+        void this.syncSavedDeviceFolders();
+        return;
+      }
       void this.renderDirectory();
     } catch (error) {
       if (
@@ -588,6 +601,15 @@ export class FolderPickerModal extends Modal {
     this.createTextButton(control, "Change address", () =>
       this.renderManualForm(),
     );
+    if (this.deviceSession) {
+      const sync = this.createTextButton(control, "Sync saved folders", () => {
+        void this.syncSavedDeviceFolders();
+      });
+      sync.disabled =
+        this.operationInProgress || !this.deviceSession.hasSavedMirrors();
+      const error = this.operationErrors.get(SAVED_DEVICE_MIRRORS);
+      if (error) this.addStatus(control, error.message, true);
+    }
   }
 
   private renderBreadcrumbs(): void {
@@ -822,7 +844,11 @@ export class FolderPickerModal extends Modal {
     const subtitle = description.createSpan({
       text: isDevice
         ? item.isFolder
-          ? "Device folder"
+          ? this.deviceSession?.folderStatus(remotePath) === "mirrored"
+            ? "Mirrored"
+            : this.deviceSession?.folderStatus(remotePath) === "included"
+              ? "Included"
+              : "Device folder"
           : "On device"
         : this.itemStatusLabel(item, state),
       cls: "supernote-sync-file-subtitle",
@@ -927,21 +953,37 @@ export class FolderPickerModal extends Modal {
   ): void {
     const session = this.deviceSession;
     if (!session) return;
-    const download = (): void => {
+    const status = session.folderStatus(folder.path);
+    const mirror = (): void => {
       void this.runOperation(
         folder.path,
         "mirror",
-        `Downloading ${folder.label}…`,
-        () => session.downloadFolder(folder.id, folder.path),
+        `Mirroring ${folder.label}…`,
+        () => session.mirrorFolder(folder.id, folder.path),
       );
     };
     const operationError = this.operationErrors.get(folder.path);
     if (operationError) {
-      this.renderFileError(container, operationError, download);
-    } else {
-      this.createTextButton(container, "Download folder", download).disabled =
-        this.operationInProgress;
+      const retry =
+        operationError.kind === "stop"
+          ? () => void this.confirmAndStopMirroring(folder)
+          : mirror;
+      this.renderFileError(container, operationError, retry);
+      return;
     }
+    if (status !== "not-synced") {
+      if (this.locations.at(-1)?.path === folder.path) {
+        this.addStatus(
+          container,
+          status === "mirrored" ? "Mirrored" : "Included",
+          false,
+        );
+      }
+      if (status === "mirrored") this.addStopMirroringMenu(container, folder);
+      return;
+    }
+    this.createTextButton(container, "Mirror", mirror).disabled =
+      this.operationInProgress;
   }
 
   private itemStatusLabel(
@@ -1092,6 +1134,19 @@ export class FolderPickerModal extends Modal {
     });
   }
 
+  private async syncSavedDeviceFolders(): Promise<void> {
+    const session = this.deviceSession;
+    if (!session || this.operationInProgress || !session.hasSavedMirrors())
+      return;
+    await this.runOperation(
+      SAVED_DEVICE_MIRRORS,
+      "mirror",
+      "Syncing saved device folders…",
+      () => session.syncMirrors(),
+    );
+    if (!this.closed) this.renderDeviceAddressControl();
+  }
+
   private async confirmAndStopMirroring(location: Location): Promise<void> {
     const preview = this.options.previewStopMirroringFolder;
     const stop = this.options.stopMirroringFolder;
@@ -1103,7 +1158,10 @@ export class FolderPickerModal extends Modal {
     this.progressEl.setText(`Checking ${location.label}…`);
     this.setMutationButtonsDisabled(true);
     try {
-      const snapshot = await preview(location.id, location.path);
+      const snapshot = await preview(
+        this.source === "device" ? null : location.id,
+        location.path,
+      );
       if (this.closed) {
         return;
       }
@@ -1118,7 +1176,11 @@ export class FolderPickerModal extends Modal {
       }
       this.progressEl.hidden = false;
       this.progressEl.setText(`Stopping mirroring for ${location.label}…`);
-      await stop(location.id, location.path, snapshot);
+      await stop(
+        this.source === "device" ? null : location.id,
+        location.path,
+        snapshot,
+      );
       this.operationErrors.delete(location.path);
       this.options.onChanged?.();
     } catch (error) {
@@ -1131,6 +1193,9 @@ export class FolderPickerModal extends Modal {
       this.progressEl.hidden = true;
       if (!this.closed) {
         this.setMutationButtonsDisabled(false);
+        if (this.source === "device" && this.deviceSession) {
+          this.renderDeviceAddressControl();
+        }
         await this.renderDirectory();
       }
     }

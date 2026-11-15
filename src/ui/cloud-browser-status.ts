@@ -28,7 +28,7 @@ const normalizeCloudPath = (path: string): string =>
   `/${normalizeOptionalRelativePath(path)}`;
 
 const isAtOrBelow = (path: string, root: string): boolean =>
-  path === root || path.startsWith(`${root}/`);
+  path === root || root === "/" || path.startsWith(`${root}/`);
 
 export class CloudBrowserStatusIndex {
   private readonly mirroredFolderList: readonly MirroredCloudFolder[];
@@ -44,7 +44,9 @@ export class CloudBrowserStatusIndex {
   constructor(options: CloudBrowserStatusIndexOptions) {
     this.mirroredFolderList = options.mirroredFolders;
     this.mirroredFolderIds = new Set(
-      options.mirroredFolders.map((folder) => folder.directoryId),
+      options.mirroredFolders.flatMap((folder) =>
+        folder.directoryId === null ? [] : [folder.directoryId],
+      ),
     );
     this.mirroredFolderPaths = options.mirroredFolders.map((folder) =>
       normalizeCloudPath(folder.remotePath),

@@ -4,6 +4,13 @@ All notable changes to Supernote Cloud Sync are documented here.
 
 The project uses Semantic Versioning.
 
+## 1.0.5-wifi.4
+
+- Share the selected Mirror folder list between Cloud and Wi-Fi sync actions.
+- Add Wi-Fi Mirror sync for selected folders while keeping automatic sync on
+  Cloud.
+- Document exact-path Cloud resolution and Wi-Fi's read-only `.note` scope.
+
 ## 1.0.5-wifi.3
 
 - Add reader-only light and dark appearance controls, following Obsidian's theme

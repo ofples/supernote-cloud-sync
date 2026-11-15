@@ -6,20 +6,20 @@ import {
 import type { SyncManifest, SyncManifestFile } from "../sync/manifest";
 
 export interface MirroredCloudFolder {
-  directoryId: string;
+  directoryId: string | null;
   remotePath: string;
 }
 
 const normalizeCloudPath = (path: string): string =>
   `/${normalizeOptionalRelativePath(path)}`;
 
+const pathIsAtOrBelow = (path: string, root: string): boolean =>
+  path === root || root === "/" || path.startsWith(`${root}/`);
+
 export const remotePathIsAtOrBelow = (path: string, root: string): boolean => {
   const normalizedPath = normalizeCloudPath(path);
   const normalizedRoot = normalizeCloudPath(root);
-  return (
-    normalizedPath === normalizedRoot ||
-    normalizedPath.startsWith(`${normalizedRoot}/`)
-  );
+  return pathIsAtOrBelow(normalizedPath, normalizedRoot);
 };
 
 export const coveringMirroredFolder = (
@@ -38,16 +38,40 @@ export const selectMirroredFolder = (
   folders: readonly MirroredCloudFolder[],
   selected: MirroredCloudFolder,
 ): MirroredCloudFolder[] => {
-  if (coveringMirroredFolder(folders, selected.remotePath)) {
-    return [...folders];
-  }
   const normalizedSelected: MirroredCloudFolder = {
     directoryId: selected.directoryId,
     remotePath: normalizeCloudPath(selected.remotePath),
   };
+  const exactPath = folders.find(
+    (folder) =>
+      normalizeCloudPath(folder.remotePath) === normalizedSelected.remotePath,
+  );
+  if (exactPath) {
+    return folders.flatMap((folder) => {
+      if (
+        normalizeCloudPath(folder.remotePath) !== normalizedSelected.remotePath
+      ) {
+        return [folder];
+      }
+      return folder === exactPath
+        ? [
+            {
+              ...normalizedSelected,
+              directoryId:
+                normalizedSelected.directoryId ?? exactPath.directoryId,
+            },
+          ]
+        : [];
+    });
+  }
+  if (coveringMirroredFolder(folders, selected.remotePath)) {
+    return [...folders];
+  }
   return [
     ...folders.filter(
       (folder) =>
+        normalizeCloudPath(folder.remotePath) !==
+          normalizedSelected.remotePath &&
         !remotePathIsAtOrBelow(
           folder.remotePath,
           normalizedSelected.remotePath,
@@ -62,13 +86,15 @@ export const removeMirroredFolder = (
   removed: MirroredCloudFolder,
 ): MirroredCloudFolder[] => {
   const normalizedRemoved = normalizeCloudPath(removed.remotePath);
-  return folders.filter(
-    (folder) =>
-      !(
-        folder.directoryId === removed.directoryId ||
-        normalizeCloudPath(folder.remotePath) === normalizedRemoved
-      ),
-  );
+  return folders.filter((folder) => {
+    if (removed.directoryId === null) {
+      return normalizeCloudPath(folder.remotePath) !== normalizedRemoved;
+    }
+    return (
+      folder.directoryId !== removed.directoryId &&
+      normalizeCloudPath(folder.remotePath) !== normalizedRemoved
+    );
+  });
 };
 
 interface UncoveredEntriesOptions {
@@ -140,7 +166,7 @@ export const describeMirroredFolders = (
   folders: readonly MirroredCloudFolder[],
 ): string => {
   if (folders.length === 0) {
-    return "No folders mirrored yet. Browse Supernote Cloud to choose one.";
+    return "No folders saved yet. Browse Supernote to choose one.";
   }
   const names = folders.map(
     (folder) =>
