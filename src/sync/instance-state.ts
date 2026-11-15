@@ -1,4 +1,9 @@
 import type { PairBaseline } from "./pair-sync-service";
+import type { DeviceFileEntry } from "../device/device-client";
+import type {
+  WifiMirrorAcknowledgement,
+  WifiMirrorConflict,
+} from "./wifi-mirror-conflict";
 import type { ReaderTheme } from "../viewer/reader-toolbar";
 import {
   normalizePerformanceDiagnostics,
@@ -27,6 +32,8 @@ export interface InstanceState {
   runAutomationsOnThisDevice: boolean;
   lastFullSyncAt: string | null;
   pairBaselines: Record<string, PairBaseline>;
+  wifiConflicts: Record<string, WifiMirrorConflict>;
+  wifiAcknowledgements: Record<string, WifiMirrorAcknowledgement>;
   mirrorDirectories: Record<string, MirrorDirectoryState>;
   lastSendDestination: SendDestination | null;
   deviceAddress: string;
@@ -49,6 +56,8 @@ export const emptyInstanceState = (): InstanceState => ({
   runAutomationsOnThisDevice: false,
   lastFullSyncAt: null,
   pairBaselines: {},
+  wifiConflicts: {},
+  wifiAcknowledgements: {},
   mirrorDirectories: {},
   lastSendDestination: null,
   deviceAddress: "",
@@ -115,6 +124,63 @@ const validMirrorDirectory = (value: unknown): value is MirrorDirectoryState =>
   typeof value.remotePath === "string" &&
   typeof value.vaultPath === "string";
 
+const validRelativePath = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length > 0 &&
+  !value.startsWith("/") &&
+  !value.includes("\\") &&
+  value
+    .split("/")
+    .every((part) => part.length > 0 && part !== "." && part !== "..");
+
+const validDeviceFile = (value: unknown): value is DeviceFileEntry =>
+  isRecord(value) &&
+  validRelativePath(value.relativePath) &&
+  typeof value.name === "string" &&
+  value.name.length > 0 &&
+  typeof value.size === "number" &&
+  Number.isFinite(value.size) &&
+  value.size >= 0 &&
+  (value.modifiedAt === undefined || typeof value.modifiedAt === "string") &&
+  typeof value.isDirectory === "boolean" &&
+  !value.isDirectory;
+
+const validWifiVersions = (value: Record<string, unknown>): boolean =>
+  typeof value.localMd5 === "string" &&
+  value.localMd5.length > 0 &&
+  (value.deviceMd5 === undefined ||
+    (typeof value.deviceMd5 === "string" && value.deviceMd5.length > 0));
+
+const validWifiConflict = (value: unknown): value is WifiMirrorConflict =>
+  isRecord(value) &&
+  validWifiVersions(value) &&
+  typeof value.id === "string" &&
+  value.id.length > 0 &&
+  typeof value.address === "string" &&
+  value.address.length > 0 &&
+  typeof value.source === "string" &&
+  value.source.length > 0 &&
+  validRelativePath(value.vaultPath) &&
+  validDeviceFile(value.file);
+
+const validWifiAcknowledgement = (
+  value: unknown,
+): value is WifiMirrorAcknowledgement =>
+  isRecord(value) &&
+  validWifiVersions(value) &&
+  validRelativePath(value.vaultPath) &&
+  validDeviceFile(value.file);
+
+const validWifiMap = <T>(
+  value: unknown,
+  valid: (entry: unknown) => entry is T,
+): Record<string, T> => {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(([, entry]) => valid(entry)),
+  ) as Record<string, T>;
+};
+
 const parseInstanceState = (value: unknown): InstanceState | null => {
   if (
     !isRecord(value) ||
@@ -148,6 +214,11 @@ const parseInstanceState = (value: unknown): InstanceState | null => {
   const state = JSON.parse(JSON.stringify(stored)) as InstanceState;
   state.lastFullSyncAt ??= null;
   state.mirrorDirectories ??= {};
+  state.wifiConflicts = validWifiMap(value.wifiConflicts, validWifiConflict);
+  state.wifiAcknowledgements = validWifiMap(
+    value.wifiAcknowledgements,
+    validWifiAcknowledgement,
+  );
   state.deviceAddress =
     typeof value.deviceAddress === "string" ? value.deviceAddress : "";
   state.reuseCloudCopiesOnWifi = value.reuseCloudCopiesOnWifi === true;

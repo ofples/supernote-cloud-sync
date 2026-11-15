@@ -11,6 +11,10 @@ import type {
   PairConflict,
   PairConflictResolution,
 } from "../sync/pair-sync-service";
+import type {
+  WifiMirrorConflict,
+  WifiMirrorResolution,
+} from "../sync/wifi-mirror-conflict";
 
 const statusLabel = (status: RunRecord["status"]): string =>
   status.replace("-", " ");
@@ -51,6 +55,11 @@ export interface PairConflictController {
   ): Promise<void>;
 }
 
+export interface WifiConflictController {
+  conflicts(): readonly Pick<WifiMirrorConflict, "id" | "vaultPath">[];
+  resolve(id: string, resolution: WifiMirrorResolution): Promise<void>;
+}
+
 class RunListView {
   private readonly unsubscribe: () => void;
   private readonly paintScheduler: RunLogPaintScheduler;
@@ -58,11 +67,14 @@ class RunListView {
   private readonly elements = new Map<string, RunElements>();
   private emptyState: HTMLElement | null = null;
   private conflictSection: HTMLElement | null = null;
+  private wifiConflictSection: HTMLElement | null = null;
+  private readonly resolvingWifiConflicts = new Set<string>();
 
   constructor(
     private readonly container: HTMLElement,
     private readonly runs: RunRegistry,
     private readonly pairConflicts?: PairConflictController,
+    private readonly wifiConflicts?: WifiConflictController,
   ) {
     this.container.addClass("supernote-run-console");
     this.paintScheduler = new RunLogPaintScheduler(
@@ -77,6 +89,7 @@ class RunListView {
     this.runs.acknowledgeFailures();
     this.unsubscribe = runs.subscribe((signal) => this.handleSignal(signal));
     this.reconcileConflicts();
+    this.reconcileWifiConflicts();
     this.reconcile();
   }
 
@@ -97,9 +110,11 @@ class RunListView {
       // Completion and failure must update even when animation frames pause.
       this.paintScheduler.flush();
       this.reconcile();
+      this.reconcileWifiConflicts();
       return;
     }
     this.reconcileConflicts();
+    this.reconcileWifiConflicts();
   }
 
   private reconcile(): void {
@@ -322,6 +337,62 @@ class RunListView {
     this.conflictSection = section;
   }
 
+  private reconcileWifiConflicts(): void {
+    const conflicts = this.wifiConflicts?.conflicts() ?? [];
+    this.wifiConflictSection?.remove();
+    this.wifiConflictSection = null;
+    if (conflicts.length === 0) return;
+
+    const section = document.createElement("section");
+    section.className = "supernote-wifi-conflicts";
+    section.createEl("h3", { text: "Wi-Fi notebooks needing attention" });
+    section.createEl("p", {
+      text: "Use Supernote copy replaces the vault file. Keep both saves a separate Supernote copy. Leave Browse & Access open when downloading from the tablet.",
+    });
+    for (const conflict of conflicts) {
+      const row = section.createDiv({ cls: "supernote-wifi-conflict" });
+      row.createDiv({
+        cls: "supernote-wifi-conflict-path",
+        text: conflict.vaultPath,
+      });
+      const actions = row.createDiv({ cls: "supernote-wifi-conflict-actions" });
+      for (const [label, resolution] of [
+        ["Keep vault copy", "keep-vault"],
+        ["Use Supernote copy", "use-device"],
+        ["Keep both", "keep-both"],
+      ] as const) {
+        const button = actions.createEl("button", { text: label });
+        if (resolution === "use-device") {
+          button.addClass("mod-warning");
+        }
+        button.disabled = this.resolvingWifiConflicts.has(conflict.id);
+        button.addEventListener("click", () => {
+          if (this.resolvingWifiConflicts.has(conflict.id)) return;
+          this.resolvingWifiConflicts.add(conflict.id);
+          for (const candidate of actions.querySelectorAll("button"))
+            candidate.disabled = true;
+          void this.wifiConflicts
+            ?.resolve(conflict.id, resolution)
+            .then(() => {
+              this.resolvingWifiConflicts.delete(conflict.id);
+              this.reconcileWifiConflicts();
+            })
+            .catch((error: unknown) => {
+              this.resolvingWifiConflicts.delete(conflict.id);
+              new Notice(
+                error instanceof Error
+                  ? error.message
+                  : "Could not resolve the Wi-Fi notebook conflict.",
+              );
+              this.reconcileWifiConflicts();
+            });
+        });
+      }
+    }
+    this.container.prepend(section);
+    this.wifiConflictSection = section;
+  }
+
   private paintLog(runId: string): void {
     const elements = this.elements.get(runId);
     if (!elements) {
@@ -399,13 +470,19 @@ class RunConsoleModal extends Modal {
     app: App,
     private readonly runs: RunRegistry,
     private readonly pairConflicts?: PairConflictController,
+    private readonly wifiConflicts?: WifiConflictController,
   ) {
     super(app);
   }
 
   onOpen(): void {
     this.setTitle("Supernote activity");
-    this.view = new RunListView(this.contentEl, this.runs, this.pairConflicts);
+    this.view = new RunListView(
+      this.contentEl,
+      this.runs,
+      this.pairConflicts,
+      this.wifiConflicts,
+    );
   }
 
   onClose(): void {
@@ -442,6 +519,7 @@ export class RunConsoleController {
     private readonly runs: RunRegistry,
     private readonly statusEl?: HTMLElement,
     private readonly pairConflicts?: PairConflictController,
+    private readonly wifiConflicts?: WifiConflictController,
   ) {
     this.unsubscribe = runs.subscribe((signal) => {
       if (signal.type === "indicator") {
@@ -465,7 +543,12 @@ export class RunConsoleController {
 
   open(): void {
     this.runs.acknowledgeFailures();
-    new RunConsoleModal(this.app, this.runs, this.pairConflicts).open();
+    new RunConsoleModal(
+      this.app,
+      this.runs,
+      this.pairConflicts,
+      this.wifiConflicts,
+    ).open();
   }
 
   dispose(): void {
@@ -500,7 +583,12 @@ export class RunConsoleController {
     heading.setAttr("role", "heading");
     const body = popover.createDiv();
     this.popover = popover;
-    this.popoverView = new RunListView(body, this.runs, this.pairConflicts);
+    this.popoverView = new RunListView(
+      body,
+      this.runs,
+      this.pairConflicts,
+      this.wifiConflicts,
+    );
     document.addEventListener("mousedown", this.outsideClick);
     document.addEventListener("keydown", this.escape);
   }

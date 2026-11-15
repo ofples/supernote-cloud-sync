@@ -136,6 +136,15 @@ export class ObsidianVaultStore implements VaultStore {
     }
   }
 
+  async createBinary(path: string, content: Uint8Array): Promise<void> {
+    const normalizedPath = normalizePath(path);
+    await this.ensureParentDirectory(normalizedPath);
+    await this.vault.createBinary(
+      normalizedPath,
+      Uint8Array.from(content).buffer,
+    );
+  }
+
   async listFiles(path: string): Promise<string[]> {
     const normalizedPath = normalizePath(path);
     // Obsidian's adapter has no portable recursive-list operation. The

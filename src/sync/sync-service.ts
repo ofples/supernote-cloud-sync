@@ -17,6 +17,14 @@ import {
 } from "./manifest";
 import type { VaultStore } from "./vault-store";
 import { canReuseCloudCopyOnWifi } from "./wifi-cloud-baseline";
+import {
+  hasWifiFileRevision,
+  sameWifiFileRevision,
+  type WifiMirrorAcknowledgement,
+  type WifiMirrorConflict,
+  type WifiMirrorResolution,
+  type WifiMirrorVersions,
+} from "./wifi-mirror-conflict";
 
 interface SyncServiceOptions {
   cloud: CloudDownloadPort;
@@ -36,6 +44,8 @@ export interface MirrorResult {
   vaultPath: string;
   pageCount?: number;
   reusedCloudCopy?: true;
+  wifiVersions?: WifiMirrorVersions;
+  wifiAcknowledged?: true;
 }
 
 export interface MirroredFileRemovalResult {
@@ -416,43 +426,55 @@ export class SyncService {
     download: () => Promise<Uint8Array>,
     manifest: SyncManifest,
     reuseCloudCopy = false,
+    acknowledgement?: WifiMirrorAcknowledgement,
   ): Promise<MirrorResult> {
-    const remotePath = `/${normalizeRemotePath(file.relativePath)}`;
-    const defaultPath = mirrorFilePath(
-      this.targetFolder,
-      remotePath,
-      file.name,
-    );
-    const entries = Object.values(manifest.files);
-    const exactMatches = entries.filter(
-      (entry) => entry.remotePath === remotePath,
-    );
-    const existing = exactMatches[0];
-    const vaultPath = existing?.vaultPath ?? defaultPath;
-    if (
-      exactMatches.length > 1 ||
-      !vaultPath.startsWith(`${this.targetFolder}/`) ||
-      entries.some(
-        (entry) =>
-          entry.remoteId !== existing?.remoteId &&
-          mirrorPathKey(entry.vaultPath) === mirrorPathKey(vaultPath),
-      )
-    ) {
+    const target = this.deviceMirrorTarget(file, manifest);
+    const { remotePath, existing, vaultPath } = target;
+    if (target.ambiguous) {
       return { status: "source-conflict", vaultPath };
     }
 
     const local = await this.localRevision(vaultPath);
     const localMd5 = local?.md5 ?? null;
-    if (localMd5 !== null && existing && !sameMd5(localMd5, existing.md5)) {
-      return { status: "protected", vaultPath };
-    }
     const previous = existing?.deviceRevision;
-    const deviceRevision = (checksum: string): DeviceRevision => ({
-      md5: checksum,
-      source,
-      size: file.size,
-      ...(file.modifiedAt ? { modifiedAt: file.modifiedAt } : {}),
+    const sameDeviceMetadata =
+      Boolean(file.modifiedAt) &&
+      previous?.source === source &&
+      previous.modifiedAt === file.modifiedAt &&
+      previous.size === file.size;
+    const knownDeviceMd5 =
+      sameDeviceMetadata && !previous?.reusedCloudCopy
+        ? previous?.md5
+        : undefined;
+    const conflict = (
+      status: "protected" | "source-conflict",
+      deviceMd5?: string,
+    ): MirrorResult => ({
+      status,
+      vaultPath,
+      ...(localMd5
+        ? {
+            wifiVersions: { localMd5, ...(deviceMd5 ? { deviceMd5 } : {}) },
+          }
+        : {}),
     });
+    const reviewedRevision =
+      acknowledgement &&
+      localMd5 &&
+      acknowledgement.vaultPath === vaultPath &&
+      sameMd5(acknowledgement.localMd5, localMd5) &&
+      sameWifiFileRevision(file, acknowledgement.file);
+    if (reviewedRevision && hasWifiFileRevision(file)) {
+      return { status: "skipped", vaultPath, wifiAcknowledged: true };
+    }
+    const checksumToVerify = reviewedRevision
+      ? acknowledgement.deviceMd5
+      : undefined;
+    const localEdit =
+      localMd5 !== null && existing && !sameMd5(localMd5, existing.md5);
+    if (localEdit && !checksumToVerify) {
+      return conflict("protected", knownDeviceMd5);
+    }
 
     if (
       reuseCloudCopy &&
@@ -460,6 +482,7 @@ export class SyncService {
       !existing.awaitingCloud &&
       !isDeviceOnlyId(existing.remoteId) &&
       !previous &&
+      !localEdit &&
       local &&
       canReuseCloudCopyOnWifi({
         cloudUpdateTime: existing.updateTime,
@@ -471,7 +494,10 @@ export class SyncService {
     ) {
       manifest.files[existing.remoteId] = {
         ...existing,
-        deviceRevision: { ...deviceRevision(local.md5), reusedCloudCopy: true },
+        deviceRevision: {
+          ...this.deviceRevision(file, source, local.md5),
+          reusedCloudCopy: true,
+        },
       };
       return {
         status: "skipped",
@@ -484,16 +510,14 @@ export class SyncService {
     }
     if (
       localMd5 !== null &&
-      file.modifiedAt &&
-      previous?.source === source &&
-      (!previous.reusedCloudCopy || reuseCloudCopy) &&
-      previous.modifiedAt === file.modifiedAt &&
-      previous.size === file.size
+      !checksumToVerify &&
+      sameDeviceMetadata &&
+      previous &&
+      (!previous.reusedCloudCopy || reuseCloudCopy)
     ) {
-      return {
-        status: sameMd5(localMd5, previous.md5) ? "skipped" : "source-conflict",
-        vaultPath,
-      };
+      return sameMd5(localMd5, previous.md5)
+        ? { status: "skipped", vaultPath }
+        : conflict("source-conflict", knownDeviceMd5);
     }
 
     const bytes = await download();
@@ -503,8 +527,14 @@ export class SyncService {
       );
     }
     const checksum = md5(bytes);
-    if (localMd5 !== null && !existing && !sameMd5(localMd5, checksum)) {
-      return { status: "protected", vaultPath };
+    if (checksumToVerify && sameMd5(checksumToVerify, checksum)) {
+      return { status: "skipped", vaultPath, wifiAcknowledged: true };
+    }
+    if (
+      localEdit ||
+      (localMd5 !== null && !existing && !sameMd5(localMd5, checksum))
+    ) {
+      return conflict("protected", checksum);
     }
     if (
       previous &&
@@ -515,25 +545,201 @@ export class SyncService {
       if (previous.reusedCloudCopy) {
         manifest.files[existing.remoteId] = {
           ...existing,
-          deviceRevision: deviceRevision(checksum),
+          deviceRevision: this.deviceRevision(file, source, checksum),
         };
       }
-      return { status: "source-conflict", vaultPath };
+      return conflict("source-conflict", checksum);
     }
     const shouldWrite = localMd5 === null || !sameMd5(localMd5, checksum);
     const pageCount =
       shouldWrite || existing?.pageCount === undefined
         ? await this.readNotebookPageCount(vaultPath, checksum, bytes)
         : existing.pageCount;
-    const id = existing?.remoteId ?? `device:${remotePath}`;
-    const awaitingCloud =
-      !existing || existing.awaitingCloud || !sameMd5(existing.md5, checksum);
     if (shouldWrite) {
       if (!(await this.localCopyUnchanged(vaultPath, localMd5))) {
         return { status: "protected", vaultPath };
       }
       await this.vault.writeBinary(vaultPath, bytes);
     }
+    this.writeDeviceManifestEntry(
+      manifest,
+      file,
+      source,
+      remotePath,
+      vaultPath,
+      checksum,
+      pageCount,
+      existing,
+    );
+    return {
+      status: shouldWrite ? "mirrored" : "skipped",
+      vaultPath,
+      pageCount,
+    };
+  }
+
+  async resolveWifiMirrorConflict(
+    conflict: WifiMirrorConflict,
+    resolution: WifiMirrorResolution,
+    manifest: SyncManifest,
+    download: () => Promise<Uint8Array>,
+    createCopy: (path: string, bytes: Uint8Array) => Promise<void>,
+  ): Promise<{
+    acknowledgement?: WifiMirrorAcknowledgement;
+    copyPath?: string;
+  }> {
+    const { file, source, vaultPath, localMd5 } = conflict;
+    const target = this.deviceMirrorTarget(file, manifest);
+    const staleVaultCopy = () =>
+      new Error(
+        "The vault copy or its path changed. Run Wi-Fi sync again to review the latest copies.",
+      );
+    const checkVaultCopy = async () => {
+      if (!(await this.localCopyUnchanged(vaultPath, localMd5))) {
+        throw staleVaultCopy();
+      }
+    };
+    if (target.ambiguous || target.vaultPath !== vaultPath) {
+      throw staleVaultCopy();
+    }
+    const initialMd5 = (await this.localRevision(vaultPath))?.md5;
+    // The previous attempt may have written the verified notebook before saving the manifest.
+    const canResumeReplacement =
+      resolution === "use-device" &&
+      initialMd5 &&
+      conflict.deviceMd5 &&
+      sameMd5(initialMd5, conflict.deviceMd5);
+    if (
+      !initialMd5 ||
+      (!sameMd5(initialMd5, localMd5) && !canResumeReplacement)
+    ) {
+      throw staleVaultCopy();
+    }
+
+    const acknowledge = (deviceMd5?: string): WifiMirrorAcknowledgement => ({
+      vaultPath,
+      localMd5,
+      file,
+      ...(deviceMd5 ? { deviceMd5 } : {}),
+    });
+    if (
+      resolution === "keep-vault" &&
+      (hasWifiFileRevision(file) || conflict.deviceMd5)
+    ) {
+      return { acknowledgement: acknowledge(conflict.deviceMd5) };
+    }
+
+    const bytes = await download();
+    const checksum = md5(bytes);
+    if (
+      (file.size > 0 && bytes.byteLength !== file.size) ||
+      (conflict.deviceMd5 && !sameMd5(checksum, conflict.deviceMd5))
+    ) {
+      throw new Error(
+        "The Supernote copy changed. Run Wi-Fi sync again to review the latest copies.",
+      );
+    }
+
+    if (
+      resolution === "keep-vault" ||
+      (resolution === "keep-both" && sameMd5(checksum, localMd5))
+    ) {
+      await checkVaultCopy();
+      return { acknowledgement: acknowledge(checksum) };
+    }
+    const pageCount = await this.readNotebookPageCount(
+      vaultPath,
+      checksum,
+      bytes,
+    );
+    if (resolution === "keep-both") {
+      const nameWithoutExtension = vaultPath.slice(0, -5);
+      for (let index = 1; index <= 100; index += 1) {
+        const copyPath =
+          nameWithoutExtension +
+          (index === 1 ? " (Supernote).note" : ` (Supernote ${index}).note`);
+        if (!(await this.vault.exists(copyPath))) {
+          await checkVaultCopy();
+          await createCopy(copyPath, bytes);
+          return { acknowledgement: acknowledge(checksum), copyPath };
+        }
+        const prior = await this.vault.readBinary(copyPath).catch(() => null);
+        if (prior && sameMd5(md5(prior), checksum)) {
+          await checkVaultCopy();
+          return { acknowledgement: acknowledge(checksum), copyPath };
+        }
+      }
+      throw new Error(
+        "Could not find an available name for the Supernote copy.",
+      );
+    }
+
+    if (!(await this.localCopyUnchanged(vaultPath, initialMd5))) {
+      throw staleVaultCopy();
+    }
+    if (!sameMd5(checksum, initialMd5)) {
+      await this.vault.writeBinary(vaultPath, bytes);
+    }
+    this.writeDeviceManifestEntry(
+      manifest,
+      file,
+      source,
+      target.remotePath,
+      vaultPath,
+      checksum,
+      pageCount,
+      target.existing,
+    );
+    return {};
+  }
+
+  private deviceMirrorTarget(file: DeviceFileEntry, manifest: SyncManifest) {
+    const remotePath = `/${normalizeRemotePath(file.relativePath)}`;
+    const entries = Object.values(manifest.files);
+    const exactMatches = entries.filter(
+      (entry) => entry.remotePath === remotePath,
+    );
+    const existing = exactMatches[0];
+    const vaultPath =
+      existing?.vaultPath ??
+      mirrorFilePath(this.targetFolder, remotePath, file.name);
+    const ambiguous =
+      exactMatches.length > 1 ||
+      !vaultPath.startsWith(`${this.targetFolder}/`) ||
+      entries.some(
+        (entry) =>
+          entry.remoteId !== existing?.remoteId &&
+          mirrorPathKey(entry.vaultPath) === mirrorPathKey(vaultPath),
+      );
+    return { remotePath, existing, vaultPath, ambiguous };
+  }
+
+  private deviceRevision(
+    file: DeviceFileEntry,
+    source: string,
+    checksum: string,
+  ): DeviceRevision {
+    return {
+      md5: checksum,
+      source,
+      size: file.size,
+      ...(file.modifiedAt ? { modifiedAt: file.modifiedAt } : {}),
+    };
+  }
+
+  private writeDeviceManifestEntry(
+    manifest: SyncManifest,
+    file: DeviceFileEntry,
+    source: string,
+    remotePath: string,
+    vaultPath: string,
+    checksum: string,
+    pageCount: number,
+    existing: SyncManifestFile | undefined,
+  ): void {
+    const id = existing?.remoteId ?? `device:${remotePath}`;
+    const awaitingCloud =
+      !existing || existing.awaitingCloud || !sameMd5(existing.md5, checksum);
     manifest.files[id] = {
       ...existing,
       remoteId: id,
@@ -545,13 +751,8 @@ export class SyncService {
       vaultPath,
       syncedAt: this.now().toISOString(),
       pageCount,
-      deviceRevision: deviceRevision(checksum),
+      deviceRevision: this.deviceRevision(file, source, checksum),
       ...(awaitingCloud ? { awaitingCloud: true } : {}),
-    };
-    return {
-      status: shouldWrite ? "mirrored" : "skipped",
-      vaultPath,
-      pageCount,
     };
   }
 

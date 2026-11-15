@@ -41,6 +41,23 @@ When the copies match, normal Cloud updates resume. To accept a different Cloud
 revision, choose **Review cloud copy** in the Cloud source. Use the fork on
 every Obsidian installation that runs Cloud sync against the same Mirror.
 
+### Wi-Fi notebook conflicts
+
+When a Wi-Fi notebook and its mirrored vault file have both changed, the
+conflict appears in the **Activity** section as a Wi-Fi notebook needing
+attention. Choose one action:
+
+- **Keep vault copy** leaves the vault file in place and acknowledges this
+  conflict until either the vault or device version changes.
+- **Use Supernote copy** replaces the mirrored vault file after checking the
+  device version through Browse & Access.
+- **Keep both** leaves the vault file in place and saves a separate `.note`
+  sibling copy. The device is never written to by these actions.
+
+Older plain Wi-Fi conflict warnings already in the log are not queued for
+review. Run Wi-Fi sync again or open that notebook from Wi-Fi to queue it for
+attention. Routine Wi-Fi warnings continue to appear in the log.
+
 ## Support the project
 
 If Supernote Cloud Sync is useful to you, you can support its continued
@@ -208,6 +225,8 @@ Cloud folder in both directions:
 
 - Follow sync, upload, transcription, and Automation work from the Supernote
   activity view.
+- Review actionable Wi-Fi notebook conflicts there and choose which copy to
+  keep; these actions only change vault files and never write to the device.
 - Inspect live stdout/stderr for desktop runs, copy logs, and cancel supported
   operations.
 - Keep unresolved Paired-folder conflicts visible until you choose a resolution.

@@ -61,6 +61,54 @@ describe("InstanceStateStore", () => {
     expect(store.load()).toEqual(state);
   });
 
+  it("migrates older state and filters malformed Wi-Fi entries without losing Cloud or Pair data", () => {
+    const storage = new MemoryLocalStorage();
+    const oldState = {
+      ...emptyInstanceState(),
+      sessionToken: "cloud-token",
+      pairBaselines: { pair: { ...emptyPairBaseline(), initialized: true } },
+    } as Record<string, unknown>;
+    delete oldState.wifiConflicts;
+    delete oldState.wifiAcknowledgements;
+    storage.value = oldState;
+    expect(new InstanceStateStore(storage).load()).toMatchObject({
+      sessionToken: "cloud-token",
+      pairBaselines: { pair: { initialized: true } },
+      wifiConflicts: {},
+      wifiAcknowledgements: {},
+    });
+
+    storage.value = {
+      ...emptyInstanceState(),
+      sessionToken: "cloud-token",
+      pairBaselines: { pair: { ...emptyPairBaseline(), initialized: true } },
+      wifiConflicts: {
+        malformed: { id: 5 },
+        valid: {
+          id: "source::folder%2Ffile.pdf",
+          address: "http://192.0.2.1:8089",
+          source: "http://192.0.2.1:8089",
+          vaultPath: "Notes/file.md",
+          localMd5: "abc",
+          file: {
+            relativePath: "Document/file.pdf",
+            name: "file.pdf",
+            size: 10,
+            modifiedAt: "2026-11-15 10:00",
+            isDirectory: false,
+          },
+        },
+      },
+      wifiAcknowledgements: { malformed: { file: { relativePath: "../bad" } } },
+    };
+    expect(new InstanceStateStore(storage).load()).toMatchObject({
+      sessionToken: "cloud-token",
+      pairBaselines: { pair: { initialized: true } },
+      wifiConflicts: { valid: { id: "source::folder%2Ffile.pdf" } },
+      wifiAcknowledgements: {},
+    });
+  });
+
   it("rebuilds safely when device-local state is corrupt", () => {
     const storage = new MemoryLocalStorage();
     storage.value = {

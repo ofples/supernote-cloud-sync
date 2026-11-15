@@ -8,6 +8,7 @@ import type {
   NotebookSessionProvider,
 } from "../src/note/notebook-service";
 import { emptyManifest, type SyncManifestFile } from "../src/sync/manifest";
+import type { WifiMirrorConflict } from "../src/sync/wifi-mirror-conflict";
 import {
   allocateMirrorPaths,
   shouldRemoveMissingMirrorEntry,
@@ -530,6 +531,284 @@ describe("SyncService mirror", () => {
       ),
     ).resolves.toMatchObject({ status: "protected", vaultPath: untrackedPath });
     expect(untrackedManifest.files).toEqual({});
+  });
+
+  it("queues a local edit before fetching Wi-Fi bytes and acknowledges keep-vault until either revision changes", async () => {
+    const vault = new MemoryVault();
+    const { service } = createService(vault);
+    const manifest = emptyManifest();
+    const wifi = deviceFile({ size: 2 });
+    const source = "192.168.1.20:8089";
+    const original = new Uint8Array([3, 4]);
+    await service.mirrorDeviceNotebook(
+      wifi,
+      source,
+      async () => original,
+      manifest,
+    );
+    const entry = manifest.files[`device:/${wifi.relativePath}`]!;
+    const edited = new Uint8Array([8, 8]);
+    await vault.writeBinary(entry.vaultPath, edited);
+
+    const download = vi.fn(async () => original);
+    const queued = await service.mirrorDeviceNotebook(
+      wifi,
+      source,
+      download,
+      manifest,
+    );
+    expect(queued).toMatchObject({
+      status: "protected",
+      wifiVersions: { localMd5: bytesMd5(edited) },
+    });
+    expect(download).not.toHaveBeenCalled();
+
+    const conflict: WifiMirrorConflict = {
+      id: "wifi-conflict",
+      address: `http://${source}`,
+      source,
+      vaultPath: entry.vaultPath,
+      file: wifi,
+      localMd5: bytesMd5(edited),
+      deviceMd5: bytesMd5(original),
+    };
+    const resolution = await service.resolveWifiMirrorConflict(
+      conflict,
+      "keep-vault",
+      manifest,
+      download,
+      async () => {
+        throw new Error("Keep vault must not create a file");
+      },
+    );
+    expect(download).not.toHaveBeenCalled();
+    expect(resolution.acknowledgement).toMatchObject({
+      vaultPath: entry.vaultPath,
+      localMd5: bytesMd5(edited),
+      deviceMd5: bytesMd5(original),
+      file: wifi,
+    });
+
+    await expect(
+      service.mirrorDeviceNotebook(
+        wifi,
+        source,
+        download,
+        manifest,
+        false,
+        resolution.acknowledgement,
+      ),
+    ).resolves.toMatchObject({ status: "skipped", wifiAcknowledged: true });
+    expect(download).not.toHaveBeenCalled();
+
+    const changedDevice = deviceFile({
+      size: 2,
+      modifiedAt: "2026-07-25 12:00:00",
+    });
+    await expect(
+      service.mirrorDeviceNotebook(
+        changedDevice,
+        source,
+        download,
+        manifest,
+        false,
+        resolution.acknowledgement,
+      ),
+    ).resolves.toMatchObject({
+      status: "protected",
+      wifiVersions: { localMd5: bytesMd5(edited) },
+    });
+    expect(download).not.toHaveBeenCalled();
+
+    await vault.writeBinary(entry.vaultPath, new Uint8Array([7, 7]));
+    await expect(
+      service.mirrorDeviceNotebook(
+        changedDevice,
+        source,
+        download,
+        manifest,
+        false,
+        resolution.acknowledgement,
+      ),
+    ).resolves.toMatchObject({
+      status: "protected",
+      wifiVersions: { localMd5: bytesMd5(new Uint8Array([7, 7])) },
+    });
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it("uses the checked Supernote revision and preserves manifest metadata when replacing a local edit", async () => {
+    const vault = new MemoryVault();
+    const { service } = createService(vault);
+    const manifest = emptyManifest();
+    const wifi = deviceFile({ size: 2 });
+    const source = "192.168.1.20:8089";
+    const original = new Uint8Array([3, 4]);
+    await service.mirrorDeviceNotebook(
+      wifi,
+      source,
+      async () => original,
+      manifest,
+    );
+    const entry = manifest.files[`device:/${wifi.relativePath}`]!;
+    entry.lastExport = { destination: "Journal", format: "markdown-images" };
+    entry.watchHooks = {
+      journal: { noteMd5: "watch-hash", pageMd5s: { "1": "page-hash" } },
+    };
+    const edited = new Uint8Array([8, 8]);
+    await vault.writeBinary(entry.vaultPath, edited);
+    const changedDevice = new Uint8Array([5, 6]);
+    const conflict: WifiMirrorConflict = {
+      id: "wifi-conflict",
+      address: `http://${source}`,
+      source,
+      vaultPath: entry.vaultPath,
+      file: wifi,
+      localMd5: bytesMd5(edited),
+      deviceMd5: bytesMd5(changedDevice),
+    };
+    const download = vi.fn(async () => changedDevice);
+    await service.resolveWifiMirrorConflict(
+      conflict,
+      "use-device",
+      manifest,
+      download,
+      async () => {
+        throw new Error("Use Supernote must not create a sibling");
+      },
+    );
+    expect(download).toHaveBeenCalledOnce();
+    expect(vault.binary.get(entry.vaultPath)).toEqual(changedDevice);
+    expect(manifest.files[entry.remoteId]).toMatchObject({
+      md5: bytesMd5(changedDevice),
+      lastExport: { destination: "Journal", format: "markdown-images" },
+      watchHooks: {
+        journal: { noteMd5: "watch-hash", pageMd5s: { "1": "page-hash" } },
+      },
+      deviceRevision: { md5: bytesMd5(changedDevice), source },
+    });
+  });
+
+  it("keeps both revisions at a collision-safe sibling and acknowledges the checked device version", async () => {
+    const vault = new MemoryVault();
+    const { service } = createService(vault);
+    const manifest = emptyManifest();
+    const wifi = deviceFile({ size: 2 });
+    const source = "192.168.1.20:8089";
+    const original = new Uint8Array([3, 4]);
+    await service.mirrorDeviceNotebook(
+      wifi,
+      source,
+      async () => original,
+      manifest,
+    );
+    const entry = manifest.files[`device:/${wifi.relativePath}`]!;
+    const edited = new Uint8Array([8, 8]);
+    await vault.writeBinary(entry.vaultPath, edited);
+    const existingSibling = `${entry.vaultPath.slice(0, -5)} (Supernote).note`;
+    await vault.writeBinary(existingSibling, new Uint8Array([1, 1]));
+    const conflict: WifiMirrorConflict = {
+      id: "wifi-conflict",
+      address: `http://${source}`,
+      source,
+      vaultPath: entry.vaultPath,
+      file: wifi,
+      localMd5: bytesMd5(edited),
+      deviceMd5: bytesMd5(original),
+    };
+    const download = vi.fn(async () => original);
+    const createCopy = vi.fn(async (path: string, bytes: Uint8Array) => {
+      await vault.writeBinary(path, bytes);
+    });
+    const resolved = await service.resolveWifiMirrorConflict(
+      conflict,
+      "keep-both",
+      manifest,
+      download,
+      createCopy,
+    );
+    const expectedCopy = `${entry.vaultPath.slice(0, -5)} (Supernote 2).note`;
+    expect(resolved.copyPath).toBe(expectedCopy);
+    expect(createCopy).toHaveBeenCalledWith(expectedCopy, original);
+    expect(vault.binary.get(entry.vaultPath)).toEqual(edited);
+    expect(vault.binary.get(expectedCopy)).toEqual(original);
+    expect(resolved.acknowledgement).toMatchObject({
+      vaultPath: entry.vaultPath,
+      localMd5: bytesMd5(edited),
+      deviceMd5: bytesMd5(original),
+      file: wifi,
+    });
+    await expect(
+      service.mirrorDeviceNotebook(
+        wifi,
+        source,
+        download,
+        manifest,
+        false,
+        resolved.acknowledgement,
+      ),
+    ).resolves.toMatchObject({ status: "skipped", wifiAcknowledged: true });
+    expect(download).toHaveBeenCalledOnce();
+  });
+
+  it("rejects stale local or device revisions without writing either copy", async () => {
+    const vault = new MemoryVault();
+    const { service } = createService(vault);
+    const manifest = emptyManifest();
+    const wifi = deviceFile({ size: 2 });
+    const source = "192.168.1.20:8089";
+    const original = new Uint8Array([3, 4]);
+    await service.mirrorDeviceNotebook(
+      wifi,
+      source,
+      async () => original,
+      manifest,
+    );
+    const entry = manifest.files[`device:/${wifi.relativePath}`]!;
+    const edited = new Uint8Array([8, 8]);
+    await vault.writeBinary(entry.vaultPath, edited);
+    const conflict: WifiMirrorConflict = {
+      id: "wifi-conflict",
+      address: `http://${source}`,
+      source,
+      vaultPath: entry.vaultPath,
+      file: wifi,
+      localMd5: bytesMd5(edited),
+      deviceMd5: bytesMd5(original),
+    };
+    const download = vi.fn(async () => original);
+    const createCopy = vi.fn(async (path: string, bytes: Uint8Array) => {
+      await vault.writeBinary(path, bytes);
+    });
+
+    await vault.writeBinary(entry.vaultPath, new Uint8Array([7, 7]));
+    await expect(
+      service.resolveWifiMirrorConflict(
+        conflict,
+        "use-device",
+        manifest,
+        download,
+        createCopy,
+      ),
+    ).rejects.toThrow("vault copy or its path changed");
+    expect(vault.binary.get(entry.vaultPath)).toEqual(new Uint8Array([7, 7]));
+    expect(download).not.toHaveBeenCalled();
+    expect(createCopy).not.toHaveBeenCalled();
+
+    await vault.writeBinary(entry.vaultPath, edited);
+    const changedDevice = new Uint8Array([5, 6]);
+    download.mockResolvedValueOnce(changedDevice);
+    await expect(
+      service.resolveWifiMirrorConflict(
+        conflict,
+        "keep-both",
+        manifest,
+        download,
+        createCopy,
+      ),
+    ).rejects.toThrow("Supernote copy changed");
+    expect(vault.binary.get(entry.vaultPath)).toEqual(edited);
+    expect(createCopy).not.toHaveBeenCalled();
   });
 
   it("reuses and then verifies a matching Cloud copy during Wi-Fi sync", async () => {

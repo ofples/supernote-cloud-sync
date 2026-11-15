@@ -123,6 +123,12 @@ import {
 } from "./sync/send-to-supernote-policy";
 import { syncCompletionOutcome } from "./sync/sync-outcome";
 import {
+  sameWifiFileRevision,
+  wifiMirrorConflictId,
+  type WifiMirrorConflict,
+  type WifiMirrorResolution,
+} from "./sync/wifi-mirror-conflict";
+import {
   mirrorFilePath,
   mirrorPathKey,
   shouldRemoveMissingMirrorEntry,
@@ -220,6 +226,12 @@ interface PluginData {
   settings: SupernoteSyncSettings;
   mirroredFolders: MirroredCloudFolder[];
   missingCloudNotes: string[];
+}
+
+interface WifiMirrorConnection {
+  client: SupernoteDeviceClient;
+  address: string;
+  source: string;
 }
 
 export interface PairDisablePreview {
@@ -614,8 +626,13 @@ export default class SupernoteSyncPlugin extends Plugin {
         resolve: (conflictId, resolution) =>
           this.resolvePairConflict(conflictId, resolution),
       },
+      {
+        conflicts: () => Object.values(this.instanceState.wifiConflicts),
+        resolve: (conflictId, resolution) =>
+          this.resolveWifiConflict(conflictId, resolution),
+      },
     );
-    this.refreshPairConflictAttention();
+    this.refreshConflictAttention();
 
     this.registerView(
       NOTE_VIEW_TYPE,
@@ -1397,7 +1414,7 @@ export default class SupernoteSyncPlugin extends Plugin {
       delete this.instanceState.pairBaselines[baselineKey];
       this.instanceStateStore.save(this.instanceState);
     }
-    this.refreshPairConflictAttention();
+    this.refreshConflictAttention();
     const nextData: PluginData = {
       ...this.data,
       sendToSupernoteEnabled: false,
@@ -1917,7 +1934,11 @@ export default class SupernoteSyncPlugin extends Plugin {
     signal.throwIfAborted();
     this.instanceState.deviceAddress = url.origin;
     this.instanceStateStore.save(this.instanceState);
-    const source = md5(new TextEncoder().encode(url.origin));
+    const connection: WifiMirrorConnection = {
+      client,
+      address: url.origin,
+      source: md5(new TextEncoder().encode(url.origin)),
+    };
     const listedEntries = new Map<string, DeviceFileEntry>();
 
     return {
@@ -1956,8 +1977,7 @@ export default class SupernoteSyncPlugin extends Plugin {
           );
         }
         await this.downloadDeviceNotebooks(
-          client,
-          source,
+          connection,
           async () => ({ files: [entry], warnings: [] }),
           true,
         );
@@ -1972,12 +1992,12 @@ export default class SupernoteSyncPlugin extends Plugin {
         ) {
           throw new Error("This folder is reserved for Cloud sync.");
         }
-        return this.syncDeviceMirrors(client, source, {
+        return this.syncDeviceMirrors(connection, {
           directoryId: null,
           remotePath,
         });
       },
-      syncMirrors: () => this.syncDeviceMirrors(client, source),
+      syncMirrors: () => this.syncDeviceMirrors(connection),
       hasSavedMirrors: () => this.data.mirroredFolders.length > 0,
       folderStatus: (remotePath) => {
         const covering = coveringMirroredFolder(
@@ -1993,15 +2013,14 @@ export default class SupernoteSyncPlugin extends Plugin {
   }
 
   private async syncDeviceMirrors(
-    client: SupernoteDeviceClient,
-    source: string,
+    connection: WifiMirrorConnection,
     selected?: MirroredCloudFolder,
   ): Promise<boolean> {
     if (!selected) {
       const blocked = this.wifiMirrorBlockingReason;
       if (blocked) throw new Error(blocked);
     }
-    await this.downloadDeviceNotebooks(client, source, async () => {
+    await this.downloadDeviceNotebooks(connection, async () => {
       if (selected) {
         await this.rememberMirroredFolder(selected);
       }
@@ -2009,7 +2028,9 @@ export default class SupernoteSyncPlugin extends Plugin {
       return collectDeviceMirrorInventory(
         folders.map((folder) => folder.remotePath),
         (path) =>
-          client.listFiles(path, (entry) => this.isDeviceEntryAvailable(entry)),
+          connection.client.listFiles(path, (entry) =>
+            this.isDeviceEntryAvailable(entry),
+          ),
       );
     });
     return true;
@@ -2045,8 +2066,7 @@ export default class SupernoteSyncPlugin extends Plugin {
   }
 
   private async downloadDeviceNotebooks(
-    client: SupernoteDeviceClient,
-    source: string,
+    connection: WifiMirrorConnection,
     loadFiles: () => Promise<{ files: DeviceFileEntry[]; warnings: string[] }>,
     openNotebook = false,
   ): Promise<void> {
@@ -2054,6 +2074,7 @@ export default class SupernoteSyncPlugin extends Plugin {
     if (blocked) {
       throw new Error(blocked);
     }
+    const { client, source, address } = connection;
     const reuseCloudCopies = !openNotebook && this.reuseCloudCopiesOnWifi;
     this.syncInProgress = true;
     const activity = this.runs.start({
@@ -2098,6 +2119,11 @@ export default class SupernoteSyncPlugin extends Plugin {
       let unchanged = 0;
       let reusedCloudCopies = 0;
       let openedPath: string | undefined;
+      const wifiConflicts = { ...this.instanceState.wifiConflicts };
+      const wifiAcknowledgements = {
+        ...this.instanceState.wifiAcknowledgements,
+      };
+      let wifiStateChanged = false;
       await transaction.run(async (manifest) => {
         for (const group of groups.values()) {
           if (group.length > 1) {
@@ -2108,6 +2134,7 @@ export default class SupernoteSyncPlugin extends Plugin {
             continue;
           }
           const file = group[0]!;
+          const conflictId = wifiMirrorConflictId(source, file.relativePath);
           try {
             const result = await service.mirrorDeviceNotebook(
               file,
@@ -2118,7 +2145,45 @@ export default class SupernoteSyncPlugin extends Plugin {
               },
               manifest,
               reuseCloudCopies,
+              wifiAcknowledgements[conflictId],
             );
+            if (result.wifiVersions) {
+              for (const old of Object.values(wifiConflicts)) {
+                if (
+                  old.id !== conflictId &&
+                  old.vaultPath === result.vaultPath
+                ) {
+                  delete wifiConflicts[old.id];
+                }
+              }
+              wifiConflicts[conflictId] = {
+                id: conflictId,
+                address,
+                source,
+                vaultPath: result.vaultPath,
+                file,
+                ...result.wifiVersions,
+              };
+              delete wifiAcknowledgements[conflictId];
+              wifiStateChanged = true;
+            } else if (
+              result.status === "mirrored" ||
+              result.status === "skipped"
+            ) {
+              for (const old of Object.values(wifiConflicts)) {
+                if (old.vaultPath === result.vaultPath) {
+                  delete wifiConflicts[old.id];
+                  wifiStateChanged = true;
+                }
+              }
+              if (
+                !result.wifiAcknowledged &&
+                wifiAcknowledgements[conflictId]
+              ) {
+                delete wifiAcknowledgements[conflictId];
+                wifiStateChanged = true;
+              }
+            }
             switch (result.status) {
               case "mirrored":
                 downloaded += 1;
@@ -2154,6 +2219,9 @@ export default class SupernoteSyncPlugin extends Plugin {
           }
         }
       });
+      if (wifiStateChanged) {
+        this.saveWifiConflictState(wifiConflicts, wifiAcknowledgements);
+      }
       runAutomations = downloaded > 0;
       const summary =
         `${downloaded} downloaded, ${unchanged} unchanged` +
@@ -2480,7 +2548,7 @@ export default class SupernoteSyncPlugin extends Plugin {
           );
           this.instanceState.pairBaselines[baselineKey] = pair.baseline;
           this.instanceStateStore.save(this.instanceState);
-          this.refreshPairConflictAttention();
+          this.refreshConflictAttention();
           const currentPairRemoteIds = new Set(
             Object.values(pair.baseline.entries).map((entry) => entry.remoteId),
           );
@@ -2844,14 +2912,131 @@ export default class SupernoteSyncPlugin extends Plugin {
     );
   }
 
-  private refreshPairConflictAttention(): void {
-    const count = this.pairConflicts().length;
+  private refreshConflictAttention(): void {
+    const pairCount = this.pairConflicts().length;
+    const wifiCount = Object.keys(this.instanceState.wifiConflicts).length;
+    const count = pairCount + wifiCount;
+    const label =
+      pairCount && wifiCount
+        ? "Supernote conflict"
+        : wifiCount
+          ? "Wi-Fi notebook"
+          : "Pair conflict";
     this.runs.setAttention(
       count === 1
-        ? "1 Pair conflict needs attention"
-        : `${count} Pair conflicts need attention`,
+        ? `1 ${label} needs attention`
+        : `${count} ${label}s need attention`,
       count,
     );
+  }
+
+  private saveWifiConflictState(
+    wifiConflicts: InstanceState["wifiConflicts"],
+    wifiAcknowledgements: InstanceState["wifiAcknowledgements"],
+  ): void {
+    const next = { ...this.instanceState, wifiConflicts, wifiAcknowledgements };
+    this.instanceStateStore.save(next);
+    this.instanceState = next;
+    this.refreshConflictAttention();
+  }
+
+  private async resolveWifiConflict(
+    conflictId: string,
+    resolution: WifiMirrorResolution,
+  ): Promise<void> {
+    const blocked = this.downloadBlockingReason;
+    if (blocked) throw new Error(blocked);
+    const conflict: WifiMirrorConflict | undefined =
+      this.instanceState.wifiConflicts[conflictId];
+    if (!conflict) return;
+    if (!this.isDeviceEntryAvailable(conflict.file)) {
+      throw new Error("This notebook is unavailable for Wi-Fi mirroring.");
+    }
+
+    this.syncInProgress = true;
+    const activity = this.runs.start({
+      kind: "sync",
+      label: "Resolving Wi-Fi notebook conflict",
+      engine: "device",
+      model: "Browse & Access",
+    });
+    try {
+      const service = this.createSyncService();
+      const manifest = await loadManifest(
+        this.vaultStore,
+        service.manifestPath,
+      );
+      const result = await service.resolveWifiMirrorConflict(
+        conflict,
+        resolution,
+        manifest,
+        async () => {
+          const client = new SupernoteDeviceClient({
+            baseUrl: conflict.address,
+          });
+          const path = conflict.file.relativePath;
+          const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+          const verifyListing = async (): Promise<void> => {
+            const entries = await client
+              .listDirectory(parent)
+              .catch((error: unknown) => {
+                throw new Error(
+                  "Could not check the Supernote copy. Leave Browse & Access open and run Wi-Fi sync again if the address changed. " +
+                    errorMessage(error),
+                );
+              });
+            const current = entries.find(
+              (entry) => !entry.isDirectory && entry.relativePath === path,
+            );
+            if (!current || !sameWifiFileRevision(current, conflict.file)) {
+              throw new Error(
+                "The Supernote copy changed. Run Wi-Fi sync again to review the latest copies.",
+              );
+            }
+          };
+          await verifyListing();
+          const bytes = await client.downloadFile(path);
+          await verifyListing();
+          return bytes;
+        },
+        (path, bytes) => this.vaultStore.createBinary(path, bytes),
+      );
+      if (resolution === "use-device") {
+        await saveManifest(this.vaultStore, service.manifestPath, manifest);
+      }
+
+      const wifiConflicts = { ...this.instanceState.wifiConflicts };
+      const wifiAcknowledgements = {
+        ...this.instanceState.wifiAcknowledgements,
+      };
+      delete wifiConflicts[conflictId];
+      if (result.acknowledgement) {
+        wifiAcknowledgements[conflictId] = result.acknowledgement;
+      } else {
+        delete wifiAcknowledgements[conflictId];
+      }
+      this.saveWifiConflictState(wifiConflicts, wifiAcknowledgements);
+      if (result.copyPath) {
+        activity.append(
+          "stdout",
+          `Saved ${result.copyPath}. Kept ${conflict.vaultPath}.\n`,
+        );
+      } else if (resolution === "use-device") {
+        activity.append(
+          "stdout",
+          `Used the Supernote copy at ${conflict.vaultPath}.\n`,
+        );
+      } else {
+        activity.append("stdout", `Kept ${conflict.vaultPath}.\n`);
+      }
+      activity.finish("succeeded");
+    } catch (error) {
+      activity.append("stderr", errorMessage(error) + "\n");
+      activity.finish("failed");
+      throw error;
+    } finally {
+      this.syncInProgress = false;
+    }
   }
 
   private async resolvePairConflict(
@@ -2868,7 +3053,7 @@ export default class SupernoteSyncPlugin extends Plugin {
     const baselineKey = this.pairBaselineKey(directoryId);
     const baseline = this.instanceState.pairBaselines[baselineKey];
     if (!baseline?.conflicts[conflictId]) {
-      this.refreshPairConflictAttention();
+      this.refreshConflictAttention();
       return;
     }
     const activity = this.runs.start({
@@ -2926,7 +3111,7 @@ export default class SupernoteSyncPlugin extends Plugin {
       });
       this.instanceState.pairBaselines[baselineKey] = result.baseline;
       this.instanceStateStore.save(this.instanceState);
-      this.refreshPairConflictAttention();
+      this.refreshConflictAttention();
       activity.append(
         "stdout",
         `Applied ${resolution} and verified the Paired folder.\n`,

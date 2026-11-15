@@ -4,6 +4,14 @@ All notable changes to Supernote Cloud Sync are documented here.
 
 The project uses Semantic Versioning.
 
+## 1.0.5-wifi.6
+
+- Surface actionable Wi-Fi notebook conflicts in Activity with Keep vault copy,
+  Use Supernote copy, and Keep both resolutions. Resolution checks the current
+  Browse & Access version where needed and never writes to the device.
+- Queue older plain Wi-Fi conflict warnings after another Wi-Fi sync or opening
+  the notebook from Wi-Fi; routine warnings remain in the log.
+
 ## 1.0.5-wifi.5
 
 - Add an opt-in, device-local shortcut to reuse verified Cloud copies during the
