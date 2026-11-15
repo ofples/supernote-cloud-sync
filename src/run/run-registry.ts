@@ -6,7 +6,13 @@ import {
 } from "./run-log";
 
 export type RunKind = "sync" | "automation" | "transcription";
-export type RunEngine = "cloud" | "claude" | "codex" | "command" | "api";
+export type RunEngine =
+  | "cloud"
+  | "device"
+  | "claude"
+  | "codex"
+  | "command"
+  | "api";
 export type RunStatus =
   | "running"
   | "succeeded"

@@ -29,6 +29,12 @@ export const cloudBrowserFilePresentation = (
         actionLabel: "Update and open",
         trailingIcon: "refresh-cw",
       };
+    case "device-version":
+      return {
+        statusLabel: "Device copy kept",
+        actionLabel: "Review cloud copy",
+        trailingIcon: "refresh-cw",
+      };
     case "included":
     case "not-synced":
       return {

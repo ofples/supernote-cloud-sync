@@ -15,6 +15,7 @@ export type CloudBrowserSyncStatus =
   | "included"
   | "downloaded"
   | "update-available"
+  | "device-version"
   | "writable-sync";
 
 interface CloudBrowserStatusIndexOptions {
@@ -92,6 +93,12 @@ export class CloudBrowserStatusIndex {
       this.manifestByRemoteId[item.id] ??
       this.manifestByRemotePath.get(normalizedPath);
     if (manifestEntry) {
+      if (
+        manifestEntry.awaitingCloud &&
+        !sameMd5(manifestEntry.md5, item.md5)
+      ) {
+        return "device-version";
+      }
       return sameMd5(manifestEntry.md5, item.md5)
         ? coveringFolder
           ? "mirrored"

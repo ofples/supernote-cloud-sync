@@ -22,6 +22,10 @@ import {
 } from "./cloud/client";
 import type { CloudFile } from "./cloud/types";
 import {
+  SupernoteDeviceClient,
+  type DeviceFileEntry,
+} from "./device/device-client";
+import {
   ExportCollisionError,
   ExportService,
   type ExportDefaults,
@@ -72,6 +76,7 @@ import {
 } from "./shared/desktop-command";
 import { RunConsoleController } from "./run/run-console";
 import { RunRegistry } from "./run/run-registry";
+import { md5 } from "./shared/md5";
 import {
   normalizeOptionalRelativePath,
   normalizeRelativePath,
@@ -115,6 +120,8 @@ import {
 } from "./sync/send-to-supernote-policy";
 import { syncCompletionOutcome } from "./sync/sync-outcome";
 import {
+  mirrorFilePath,
+  mirrorPathKey,
   shouldRemoveMissingMirrorEntry,
   SyncService,
 } from "./sync/sync-service";
@@ -137,6 +144,7 @@ import {
   type StopMirroringPreview,
 } from "./ui/folder-picker-modal";
 import { CloudBrowserStatusIndex } from "./ui/cloud-browser-status";
+import { DeviceDownloadModal } from "./ui/device-download-modal";
 import {
   describeMirroredFolders,
   matchesUncoveredEntrySnapshot,
@@ -258,6 +266,37 @@ const confirmExportOverwrite = (
     new ExportOverwriteModal(app, paths, resolve).open();
   });
 
+const confirmCloudVersion = (
+  app: SupernoteSyncPlugin["app"],
+  vaultPath: string,
+): Promise<boolean> =>
+  new Promise((resolve) => {
+    const dialog = new Modal(app);
+    dialog.setTitle("Replace the device copy?");
+    dialog.contentEl.createEl("p", {
+      text:
+        "The cloud copy differs from the version downloaded from your Supernote. Use the cloud copy for " +
+        vaultPath +
+        "?",
+    });
+    let confirmed = false;
+    dialog.onClose = () => resolve(confirmed);
+    new Setting(dialog.contentEl)
+      .addButton((button) =>
+        button.setButtonText("Keep device copy").onClick(() => dialog.close()),
+      )
+      .addButton((button) =>
+        button
+          .setButtonText("Use cloud copy")
+          .setWarning()
+          .onClick(() => {
+            confirmed = true;
+            dialog.close();
+          }),
+      );
+    dialog.open();
+  });
+
 class ExportOverwriteModal extends Modal {
   private resolved = false;
 
@@ -367,6 +406,36 @@ export default class SupernoteSyncPlugin extends Plugin {
 
   get runAutomationsOnThisDevice(): boolean {
     return this.instanceState.runAutomationsOnThisDevice;
+  }
+
+  get deviceAddress(): string {
+    return this.instanceState.deviceAddress;
+  }
+
+  get deviceFolders(): string {
+    return this.instanceState.deviceFolders;
+  }
+
+  private get defaultDeviceFolders(): string[] {
+    return this.data.mirroredFolders.length > 0
+      ? this.data.mirroredFolders.map((folder) => folder.remotePath || "/")
+      : ["/Note"];
+  }
+
+  get defaultDeviceFoldersDescription(): string {
+    return "Default folders " + this.defaultDeviceFolders.join(", ") + ".";
+  }
+
+  get deviceDownloadBlockingReason(): string | null {
+    if (this.syncInProgress) {
+      return "Wait for the current Supernote sync to finish.";
+    }
+    try {
+      normalizeRelativePath(this.settings.targetFolder);
+    } catch {
+      return "Choose a Mirror folder in Setup first.";
+    }
+    return this.automationConfigurationBlockingReason;
   }
 
   get mirroredFoldersDescription(): string {
@@ -632,6 +701,11 @@ export default class SupernoteSyncPlugin extends Plugin {
       id: "sync-mirrored-notebooks",
       name: "Sync mirrored Supernote files",
       callback: () => void this.syncMirroredNotebooks(),
+    });
+    this.addCommand({
+      id: "download-from-device",
+      name: "Download from Supernote (Wi-Fi)",
+      callback: () => this.openDeviceDownload(),
     });
     this.addCommand({
       id: "send-to-supernote",
@@ -1771,6 +1845,209 @@ export default class SupernoteSyncPlugin extends Plugin {
     }
   }
 
+  openDeviceDownload(): void {
+    new DeviceDownloadModal(this.app, this).open();
+  }
+
+  private deviceConnection(
+    address: string,
+    folders: string,
+  ): {
+    client: SupernoteDeviceClient;
+    roots: string[];
+    source: string;
+  } {
+    const client = new SupernoteDeviceClient({ baseUrl: address.trim() });
+    const origin = new URL(address.trim()).origin;
+    const enteredFolders = folders
+      .split(/\r?\n/u)
+      .map((folder) => folder.trim())
+      .filter(Boolean);
+    const roots = [
+      ...new Set(
+        (enteredFolders.length
+          ? enteredFolders
+          : this.defaultDeviceFolders
+        ).map((folder) => "/" + normalizeOptionalRelativePath(folder)),
+      ),
+    ].filter(
+      (folder, _, all) =>
+        !all.some(
+          (parent) =>
+            parent !== folder &&
+            (parent === "/" || folder.startsWith(parent + "/")),
+        ),
+    );
+    this.instanceState.deviceAddress = origin;
+    this.instanceState.deviceFolders = enteredFolders.join("\n");
+    this.instanceStateStore.save(this.instanceState);
+    return { client, roots, source: md5(new TextEncoder().encode(origin)) };
+  }
+
+  private async listDeviceNotebooks(
+    client: SupernoteDeviceClient,
+    roots: readonly string[],
+  ): Promise<{ files: DeviceFileEntry[]; warnings: string[] }> {
+    const files = new Map<string, DeviceFileEntry>();
+    const warnings: string[] = [];
+    let listed = false;
+    const pairedPath = mirrorPathKey(
+      normalizeOptionalRelativePath(this.settings.pushFolder)
+        .split("/")
+        .map(vaultSafeName)
+        .join("/"),
+    );
+    for (const root of roots) {
+      try {
+        const entries = await client.listFiles(root);
+        listed = true;
+        for (const item of entries) {
+          const devicePath = mirrorPathKey(
+            item.relativePath.split("/").map(vaultSafeName).join("/"),
+          );
+          if (
+            !item.isDirectory &&
+            item.name.toLowerCase().endsWith(".note") &&
+            !this.isInPushFolder(item.relativePath) &&
+            !(
+              this.data.sendToSupernoteEnabled &&
+              (devicePath === pairedPath ||
+                devicePath.startsWith(pairedPath + "/"))
+            )
+          ) {
+            files.set(item.relativePath, item);
+          }
+        }
+      } catch (error) {
+        warnings.push(root + " — " + errorMessage(error));
+      }
+    }
+    if (!listed) {
+      throw new Error(
+        warnings[0] +
+          ". Check the URL and leave Browse & Access open on the Supernote.",
+      );
+    }
+    return { files: [...files.values()], warnings };
+  }
+
+  async testDeviceConnection(
+    address: string,
+    folders: string,
+  ): Promise<string> {
+    const { client, roots } = this.deviceConnection(address, folders);
+    const { files, warnings } = await this.listDeviceNotebooks(client, roots);
+    const result = `Connected. Found ${files.length} .note notebook${files.length === 1 ? "" : "s"}.`;
+    return [result, ...warnings].join("\n");
+  }
+
+  async downloadFromDevice(address: string, folders: string): Promise<string> {
+    const blocked = this.deviceDownloadBlockingReason;
+    if (blocked) {
+      throw new Error(blocked);
+    }
+    const { client, roots, source } = this.deviceConnection(address, folders);
+    this.syncInProgress = true;
+    const activity = this.runs.start({
+      kind: "sync",
+      label: "Downloading from Supernote",
+      engine: "device",
+      model: "Browse & Access",
+    });
+    let runAutomations = false;
+    try {
+      activity.append("stdout", "Listing notebooks over Wi-Fi.\n");
+      const { files, warnings } = await this.listDeviceNotebooks(client, roots);
+      const service = this.createSyncService();
+      const transaction = await SyncManifestTransaction.open(
+        this.vaultStore,
+        service.manifestPath,
+      );
+      const groups = new Map<string, DeviceFileEntry[]>();
+      for (const file of files) {
+        const path = mirrorPathKey(
+          mirrorFilePath(
+            this.settings.targetFolder,
+            file.relativePath,
+            file.name,
+          ),
+        );
+        const group = groups.get(path) ?? [];
+        group.push(file);
+        groups.set(path, group);
+      }
+      let downloaded = 0;
+      let unchanged = 0;
+      await transaction.run(async (manifest) => {
+        for (const group of groups.values()) {
+          if (group.length > 1) {
+            warnings.push(
+              "These notebook names map to the same vault path: " +
+                group.map((file) => file.relativePath).join(", "),
+            );
+            continue;
+          }
+          const file = group[0]!;
+          try {
+            const result = await service.mirrorDeviceNotebook(
+              file,
+              source,
+              async () => {
+                activity.append("stdout", `Checking ${file.relativePath}.\n`);
+                return client.downloadFile(file.relativePath);
+              },
+              manifest,
+            );
+            if (result.status === "mirrored") {
+              downloaded += 1;
+              activity.append("stdout", `Saved ${result.vaultPath}.\n`);
+            } else if (result.status === "skipped") {
+              unchanged += 1;
+            } else if (result.status === "protected") {
+              warnings.push(
+                "Kept the existing vault copy of " + result.vaultPath,
+              );
+            } else {
+              warnings.push(
+                "Versions or paths disagree for " + result.vaultPath,
+              );
+            }
+          } catch (error) {
+            warnings.push(file.relativePath + " — " + errorMessage(error));
+          }
+        }
+      });
+      const summary =
+        `${downloaded} downloaded, ${unchanged} unchanged` +
+        (warnings.length ? `, ${warnings.length} need attention.` : ".");
+      for (const warning of warnings) {
+        activity.append("stderr", warning + "\n");
+      }
+      activity.append("stdout", summary + "\n");
+      activity.finish(syncCompletionOutcome(warnings.length));
+      runAutomations = downloaded > 0;
+      new Notice("Supernote Wi-Fi: " + summary, 8_000);
+      return warnings.length
+        ? [
+            summary,
+            ...warnings.slice(0, 3),
+            ...(warnings.length > 3
+              ? ["See Supernote activity for the full list."]
+              : []),
+          ].join("\n")
+        : summary;
+    } catch (error) {
+      activity.append("stderr", errorMessage(error) + "\n");
+      activity.finish("failed");
+      throw error;
+    } finally {
+      this.syncInProgress = false;
+      if (runAutomations && this.instanceState.runAutomationsOnThisDevice) {
+        void this.runConfiguredWatchHooks();
+      }
+    }
+  }
+
   async syncMirroredNotebooks(runAutomations = true): Promise<boolean> {
     if (this.syncInProgress) {
       new Notice("A Supernote sync is already running.");
@@ -1934,6 +2211,12 @@ export default class SupernoteSyncPlugin extends Plugin {
               activity.append("stdout", `Downloaded ${input.remotePath}.\n`);
             } else if (result.status === "protected") {
               protectedFiles.push(input.remotePath);
+            } else if (result.status === "source-conflict") {
+              failed.push(
+                "Kept the device copy of " +
+                  input.remotePath +
+                  ". If you want the cloud version, review it in Browse cloud.",
+              );
             } else {
               skipped += 1;
             }
@@ -2191,10 +2474,25 @@ export default class SupernoteSyncPlugin extends Plugin {
     activity.append("stdout", `Downloading ${remotePath}.\n`);
     this.syncInProgress = true;
     try {
-      const result = await this.createSyncService().mirrorFile({
-        file,
-        remotePath,
-      });
+      const service = this.createSyncService();
+      let result = await service.mirrorFile({ file, remotePath });
+      if (result.status === "source-conflict") {
+        if (!(await confirmCloudVersion(this.app, result.vaultPath))) {
+          activity.append("stdout", "Kept the device copy.\n");
+          activity.finish("cancelled");
+          return;
+        }
+        result = await service.mirrorFile(
+          { file, remotePath },
+          undefined,
+          true,
+        );
+        if (result.status === "source-conflict") {
+          throw new Error(
+            "Cloud and device paths disagree. The existing vault copy was kept.",
+          );
+        }
+      }
       this.data.lastSyncAt = new Date().toISOString();
       this.data.lastSyncOutcome = "succeeded";
       this.data.verifiedMirrorFolder = normalizeOptionalRelativePath(

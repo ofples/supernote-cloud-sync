@@ -12,6 +12,35 @@ folder.
 This is an unofficial community project and is not affiliated with or endorsed
 by Ratta.
 
+## Download over Wi-Fi
+
+This fork adds **Download from Supernote (Wi-Fi)** to the command palette and
+the plugin's Sync settings. It uses the existing Mirror folder and notebook
+reader. The plugin ID is preserved so an existing installation can be upgraded
+in place.
+
+1. Connect your Supernote and Obsidian device to the same Wi-Fi network. Open
+   **Browse & Access** on the Supernote and keep it open during the transfer.
+2. Run **Download from Supernote (Wi-Fi)** and enter the displayed HTTP URL.
+3. Use **Test connection** to check the folders, then select **Download**. Leave
+   Device folders blank to use your Cloud Mirror selections or `/Note` when none
+   are configured. To narrow the download, enter one device folder per line, for
+   example `/Note/Daily`.
+
+Wi-Fi downloads `.note` notebooks in their original hierarchy. It requires no
+Cloud sign-in, never uploads or propagates deletions, and skips the Paired
+folder. The first run compares notebook bytes against the Mirror. Later runs can
+skip files with the same size and timestamp from the same device address. The
+Wi-Fi address and folder overrides are local to this Obsidian installation.
+**Sync from Cloud** and automatic sync use Supernote Cloud.
+
+Cloud sync keeps an unconfirmed Wi-Fi version when the Cloud version is absent
+or has a different checksum. Once Cloud has the same bytes, normal Cloud updates
+resume. To explicitly accept a different Cloud copy, open **Browse cloud**,
+select **Review cloud copy**, and confirm. Both sources protect independent
+vault edits. Use this fork on each Obsidian installation that runs Cloud sync
+against the same Mirror. Updating to an upstream release replaces the fork.
+
 ## Support the project
 
 If Supernote Cloud Sync is useful to you, you can support its continued

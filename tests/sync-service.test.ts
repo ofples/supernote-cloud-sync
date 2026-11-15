@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import SparkMD5 from "spark-md5";
 
 import type { CloudFile, DownloadDescriptor } from "../src/cloud/types";
+import type { DeviceFileEntry } from "../src/device/device-client";
 import type {
   NotebookDescriptor,
   NotebookSessionProvider,
@@ -70,6 +71,20 @@ const descriptor: DownloadDescriptor = {
   url: "https://download.example/7-July-2026.note",
   md5: SparkMD5.ArrayBuffer.hash(new Uint8Array([9]).buffer),
 };
+
+const bytesMd5 = (bytes: Uint8Array): string =>
+  SparkMD5.ArrayBuffer.hash(bytes.slice().buffer as ArrayBuffer);
+
+const deviceFile = (
+  overrides: Partial<DeviceFileEntry> = {},
+): DeviceFileEntry => ({
+  relativePath: "Note/Journal/2026/7 July 2026.note",
+  name: "7 July 2026.note",
+  size: 2,
+  modifiedAt: "2026-07-24 12:00:00",
+  isDirectory: false,
+  ...overrides,
+});
 
 const createNotebooks = (
   pageCount = 12,
@@ -349,6 +364,217 @@ describe("SyncService mirror", () => {
         },
       },
     });
+  });
+
+  it("arbitrates Cloud and Wi-Fi revisions until they converge", async () => {
+    const vault = new MemoryVault();
+    const { cloud, service } = createService(vault);
+    const input = { file, remotePath: "/Note/Journal/2026/7 July 2026.note" };
+    const manifest = emptyManifest();
+    const wifiBytes = new Uint8Array([3, 4]);
+
+    await service.mirrorFile(input, manifest);
+    const cloudEntry = manifest.files[file.id]!;
+    const wifi = deviceFile({ size: wifiBytes.length });
+    await expect(
+      service.mirrorDeviceNotebook(
+        wifi,
+        "192.168.1.20:8089",
+        async () => wifiBytes,
+        manifest,
+      ),
+    ).resolves.toMatchObject({
+      status: "mirrored",
+      vaultPath: cloudEntry.vaultPath,
+    });
+    expect(manifest.files[file.id]).toMatchObject({
+      md5: bytesMd5(wifiBytes),
+      awaitingCloud: true,
+      deviceRevision: { md5: bytesMd5(wifiBytes) },
+    });
+
+    await expect(
+      service.removeMirroredFile(file.id, manifest),
+    ).resolves.toMatchObject({
+      status: "protected",
+      vaultPath: cloudEntry.vaultPath,
+    });
+    await expect(service.mirrorFile(input, manifest)).resolves.toMatchObject({
+      status: "source-conflict",
+      vaultPath: cloudEntry.vaultPath,
+    });
+    expect(cloud.download).toHaveBeenCalledTimes(1);
+
+    cloud.getDownloadDescriptor.mockResolvedValueOnce({
+      url: "https://download.example/matching.note",
+      md5: bytesMd5(wifiBytes),
+    });
+    await expect(service.mirrorFile(input, manifest)).resolves.toMatchObject({
+      status: "skipped",
+      vaultPath: cloudEntry.vaultPath,
+    });
+    expect(manifest.files[file.id]).not.toHaveProperty("awaitingCloud");
+    expect(manifest.files[file.id]?.md5).toBe(bytesMd5(wifiBytes));
+
+    const updatedCloudBytes = new Uint8Array([5, 6]);
+    cloud.getDownloadDescriptor.mockResolvedValueOnce({
+      url: "https://download.example/newer.note",
+      md5: bytesMd5(updatedCloudBytes),
+    });
+    cloud.download.mockResolvedValueOnce(updatedCloudBytes);
+    await expect(service.mirrorFile(input, manifest)).resolves.toMatchObject({
+      status: "mirrored",
+      vaultPath: cloudEntry.vaultPath,
+    });
+    expect(vault.binary.get(cloudEntry.vaultPath)).toEqual(updatedCloudBytes);
+
+    await expect(
+      service.mirrorDeviceNotebook(
+        deviceFile({
+          size: wifiBytes.length,
+          modifiedAt: "2026-07-25 08:00:00",
+        }),
+        "192.168.1.20:8089",
+        async () => wifiBytes,
+        manifest,
+      ),
+    ).resolves.toMatchObject({ status: "source-conflict" });
+    expect(vault.binary.get(cloudEntry.vaultPath)).toEqual(updatedCloudBytes);
+  });
+
+  it("adopts a device-first note at the same path and retains export and watch metadata", async () => {
+    const vault = new MemoryVault();
+    const { cloud, service } = createService(vault);
+    const manifest = emptyManifest();
+    const wifiBytes = new Uint8Array([3, 4]);
+    const wifiMd5 = bytesMd5(wifiBytes);
+    const wifi = deviceFile({ size: wifiBytes.length });
+
+    await service.mirrorDeviceNotebook(
+      wifi,
+      "192.168.1.20:8089",
+      async () => wifiBytes,
+      manifest,
+    );
+    const deviceId = `device:/${wifi.relativePath}`;
+    const devicePath = manifest.files[deviceId]!.vaultPath;
+    manifest.files[deviceId]!.lastExport = {
+      destination: "Journal",
+      format: "markdown-images",
+    };
+    manifest.files[deviceId]!.watchHooks = {
+      journal: { noteMd5: wifiMd5, pageMd5s: { "1": "page-hash" } },
+    };
+    cloud.getDownloadDescriptor.mockResolvedValueOnce({
+      url: "https://download.example/matching.note",
+      md5: wifiMd5,
+    });
+    cloud.download.mockResolvedValueOnce(wifiBytes);
+
+    await expect(
+      service.mirrorFile(
+        {
+          file: { ...file, fileName: wifi.name },
+          remotePath: `/${wifi.relativePath}`,
+        },
+        manifest,
+      ),
+    ).resolves.toMatchObject({ status: "skipped", vaultPath: devicePath });
+    expect(manifest.files).not.toHaveProperty(deviceId);
+    expect(manifest.files[file.id]).toMatchObject({
+      remoteId: file.id,
+      remotePath: `/${wifi.relativePath}`,
+      vaultPath: devicePath,
+      md5: wifiMd5,
+      lastExport: { destination: "Journal", format: "markdown-images" },
+      watchHooks: {
+        journal: { noteMd5: wifiMd5, pageMd5s: { "1": "page-hash" } },
+      },
+    });
+  });
+
+  it("protects locally edited and untracked paths from device downloads", async () => {
+    const vault = new MemoryVault();
+    const { service } = createService(vault);
+    const manifest = emptyManifest();
+    const wifi = deviceFile({ size: 2 });
+    const bytes = new Uint8Array([3, 4]);
+    const result = await service.mirrorDeviceNotebook(
+      wifi,
+      "192.168.1.20:8089",
+      async () => bytes,
+      manifest,
+    );
+    await vault.writeBinary(result.vaultPath, new Uint8Array([8, 8]));
+    await expect(
+      service.mirrorDeviceNotebook(
+        wifi,
+        "192.168.1.20:8089",
+        async () => bytes,
+        manifest,
+      ),
+    ).resolves.toMatchObject({ status: "protected" });
+
+    const untrackedVault = new MemoryVault();
+    const { service: untrackedService } = createService(untrackedVault);
+    const untrackedManifest = emptyManifest();
+    const untrackedPath = "supernote/Note/Journal/2026/7 July 2026.note";
+    await untrackedVault.writeBinary(untrackedPath, new Uint8Array([8, 8]));
+    await expect(
+      untrackedService.mirrorDeviceNotebook(
+        wifi,
+        "192.168.1.20:8089",
+        async () => bytes,
+        untrackedManifest,
+      ),
+    ).resolves.toMatchObject({ status: "protected", vaultPath: untrackedPath });
+    expect(untrackedManifest.files).toEqual({});
+  });
+
+  it("uses the device metadata cache, refreshes changed LAN revisions, and rejects interrupted sizes", async () => {
+    const vault = new MemoryVault();
+    const { service } = createService(vault);
+    const manifest = emptyManifest();
+    const wifi = deviceFile({ size: 2 });
+    const firstBytes = new Uint8Array([3, 4]);
+    await service.mirrorDeviceNotebook(
+      wifi,
+      "192.168.1.20:8089",
+      async () => firstBytes,
+      manifest,
+    );
+    const path = manifest.files[`device:/${wifi.relativePath}`]!.vaultPath;
+    const changedBytes = new Uint8Array([5, 6]);
+    const unchangedMetadataDownload = vi.fn(async () => new Uint8Array([5, 6]));
+    await expect(
+      service.mirrorDeviceNotebook(
+        wifi,
+        "192.168.1.20:8089",
+        unchangedMetadataDownload,
+        manifest,
+      ),
+    ).resolves.toMatchObject({ status: "skipped", vaultPath: path });
+    expect(unchangedMetadataDownload).not.toHaveBeenCalled();
+
+    await expect(
+      service.mirrorDeviceNotebook(
+        deviceFile({ size: 2, modifiedAt: "2026-07-24 12:01:00" }),
+        "192.168.1.20:8089",
+        async () => changedBytes,
+        manifest,
+      ),
+    ).resolves.toMatchObject({ status: "mirrored", vaultPath: path });
+    expect(vault.binary.get(path)).toEqual(changedBytes);
+
+    await expect(
+      service.mirrorDeviceNotebook(
+        deviceFile({ size: 3 }),
+        "192.168.1.20:8089",
+        async () => new Uint8Array([1, 2]),
+        manifest,
+      ),
+    ).rejects.toThrow("Notebook size changed during download");
+    expect(vault.binary.get(path)).toEqual(changedBytes);
   });
 
   it("skips an unchanged mirrored notebook", async () => {

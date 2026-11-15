@@ -86,6 +86,7 @@ export const uncoveredEntriesAfterRemovingFolder = ({
 }: UncoveredEntriesOptions): SyncManifestFile[] =>
   Object.values(manifest.files).filter(
     (entry) =>
+      !entry.awaitingCloud &&
       remotePathIsAtOrBelow(entry.remotePath, removed.remotePath) &&
       !coveringMirroredFolder(remaining, entry.remotePath) &&
       !protectedRemoteFolders.some((folder) =>

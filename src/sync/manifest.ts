@@ -19,6 +19,13 @@ export interface WatchHookState {
   pageMd5s: Record<string, string>;
 }
 
+export interface DeviceRevision {
+  md5: string;
+  source: string;
+  size: number;
+  modifiedAt?: string;
+}
+
 export interface SyncManifestFile {
   remoteId: string;
   directoryId: string;
@@ -31,6 +38,8 @@ export interface SyncManifestFile {
   pageCount?: number;
   lastExport?: LastExport;
   watchHooks?: Record<string, WatchHookState>;
+  deviceRevision?: DeviceRevision;
+  awaitingCloud?: true;
 }
 
 export interface SyncManifest {

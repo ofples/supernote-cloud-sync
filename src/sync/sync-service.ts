@@ -1,4 +1,5 @@
 import type { CloudDownloadPort, CloudFile } from "../cloud/types";
+import type { DeviceFileEntry } from "../device/device-client";
 import type { NotebookSessionProvider } from "../note/notebook-service";
 import { md5, sameMd5 } from "../shared/md5";
 import {
@@ -29,7 +30,7 @@ export interface FileMirror {
 }
 
 export interface MirrorResult {
-  status: "mirrored" | "skipped" | "protected";
+  status: "mirrored" | "skipped" | "protected" | "source-conflict";
   vaultPath: string;
   pageCount?: number;
 }
@@ -50,7 +51,11 @@ export const shouldRemoveMissingMirrorEntry = (
   entry: SyncManifestFile,
   snapshot: MirrorSnapshot,
 ): boolean => {
-  if (!snapshot.complete || snapshot.remoteIds.has(entry.remoteId)) {
+  if (
+    entry.awaitingCloud ||
+    !snapshot.complete ||
+    snapshot.remoteIds.has(entry.remoteId)
+  ) {
     return false;
   }
   const remotePath = normalizeOptionalRelativePath(entry.remotePath);
@@ -84,6 +89,11 @@ const encodedRemoteId = (remoteId: string): string =>
   [...new TextEncoder().encode(remoteId)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
+
+const isDeviceOnlyId = (id: string): boolean => id.startsWith("device:");
+
+export const mirrorPathKey = (path: string): string =>
+  path.normalize("NFC").toLowerCase();
 
 const withRemoteIdSuffix = (path: string, remoteId: string): string => {
   const slash = path.lastIndexOf("/");
@@ -167,6 +177,7 @@ export class SyncService {
   private readonly targetFolder: string;
   private readonly now: () => Date;
   private plannedVaultPaths = new Map<string, string>();
+  private ambiguousCloudPaths = new Set<string>();
 
   constructor(options: SyncServiceOptions) {
     this.cloud = options.cloud;
@@ -182,11 +193,22 @@ export class SyncService {
 
   planMirrorPaths(inputs: Iterable<FileMirror>, manifest?: SyncManifest): void {
     const plannedInputs = new Map<string, FileMirror>();
+    const cloudPaths = new Set<string>();
+    this.ambiguousCloudPaths.clear();
     for (const input of inputs) {
       plannedInputs.set(input.file.id, input);
+      const path = normalizeRemotePath(input.remotePath);
+      if (cloudPaths.has(path)) {
+        this.ambiguousCloudPaths.add(path);
+      }
+      cloudPaths.add(path);
     }
     for (const entry of Object.values(manifest?.files ?? {})) {
-      if (plannedInputs.has(entry.remoteId)) {
+      if (
+        plannedInputs.has(entry.remoteId) ||
+        (isDeviceOnlyId(entry.remoteId) &&
+          cloudPaths.has(normalizeRemotePath(entry.remotePath)))
+      ) {
         continue;
       }
       plannedInputs.set(entry.remoteId, {
@@ -212,12 +234,40 @@ export class SyncService {
   async mirrorFile(
     input: FileMirror,
     callerManifest?: SyncManifest,
+    useCloudVersion = false,
   ): Promise<MirrorResult> {
     const manifest =
       callerManifest ?? (await loadManifest(this.vault, this.manifestPath));
-    const existing = manifest.files[input.file.id];
     const remotePath = `/${normalizeRemotePath(input.remotePath)}`;
+    const byId = manifest.files[input.file.id];
+    const deviceEntries = Object.values(manifest.files).filter(
+      (entry) =>
+        entry.awaitingCloud &&
+        entry.remoteId !== input.file.id &&
+        entry.remotePath === remotePath,
+    );
+    const deviceEntry = deviceEntries[0];
+    if (
+      deviceEntry &&
+      (byId ||
+        deviceEntries.length > 1 ||
+        this.ambiguousCloudPaths.has(normalizeRemotePath(remotePath)) ||
+        this.plannedVaultPaths.has(deviceEntry.remoteId))
+    ) {
+      return { status: "source-conflict", vaultPath: deviceEntry.vaultPath };
+    }
+    const existing = byId ?? deviceEntry;
     const plannedVaultPath = this.plannedVaultPaths.get(input.file.id);
+    // An outstanding device copy is linked to its exact remote path. Cloud
+    // cannot relocate it, including when a colliding remote name is added.
+    if (
+      existing?.awaitingCloud &&
+      (existing.remotePath !== remotePath ||
+        !existing.vaultPath.startsWith(`${this.targetFolder}/`) ||
+        (plannedVaultPath && plannedVaultPath !== existing.vaultPath))
+    ) {
+      return { status: "source-conflict", vaultPath: existing.vaultPath };
+    }
     const vaultPath =
       plannedVaultPath ??
       (existing?.remotePath === remotePath &&
@@ -266,6 +316,13 @@ export class SyncService {
     } catch (error) {
       throw this.downloadError(input.file, error);
     }
+    if (
+      existing?.awaitingCloud &&
+      !sameMd5(existing.md5, descriptor.md5) &&
+      !useCloudVersion
+    ) {
+      return { status: "source-conflict", vaultPath };
+    }
 
     if (
       existing &&
@@ -273,6 +330,20 @@ export class SyncService {
       existing.vaultPath === vaultPath &&
       localBytes !== null
     ) {
+      if (existing.awaitingCloud) {
+        const adopted = {
+          ...existing,
+          remoteId: input.file.id,
+          directoryId: input.file.directoryId,
+          updateTime: input.file.updateTime,
+        };
+        delete adopted.awaitingCloud;
+        delete manifest.files[existing.remoteId];
+        manifest.files[input.file.id] = adopted;
+        if (!callerManifest) {
+          await saveManifest(this.vault, this.manifestPath, manifest);
+        }
+      }
       return {
         status: "skipped",
         vaultPath,
@@ -288,20 +359,9 @@ export class SyncService {
     } catch (error) {
       throw this.downloadError(input.file, error);
     }
-    const isNote = input.file.fileName.toLocaleLowerCase().endsWith(".note");
-    let pageCount: number | undefined;
-    if (isNote) {
-      const session = await this.notebooks.open({
-        // These bytes have not entered the Mirror yet, so they are a
-        // candidate source rather than a revision of the mirrored path.
-        path: `candidate:${descriptor.md5}:${vaultPath}`,
-        revision: descriptor.md5,
-        bytes,
-        transfer: "copy",
-      });
-      pageCount = session.descriptor.pageCount;
-      session.close();
-    }
+    const pageCount = input.file.fileName.toLowerCase().endsWith(".note")
+      ? await this.readNotebookPageCount(vaultPath, descriptor.md5, bytes)
+      : undefined;
     const entry: SyncManifestFile = {
       remoteId: input.file.id,
       directoryId: input.file.directoryId,
@@ -314,9 +374,28 @@ export class SyncService {
       ...(pageCount !== undefined ? { pageCount } : {}),
       ...(existing?.lastExport ? { lastExport: existing.lastExport } : {}),
       ...(existing?.watchHooks ? { watchHooks: existing.watchHooks } : {}),
+      ...(existing?.remotePath === remotePath && existing.deviceRevision
+        ? { deviceRevision: existing.deviceRevision }
+        : {}),
     };
 
+    if (existing?.deviceRevision) {
+      if (!sameMd5(md5(bytes), descriptor.md5)) {
+        throw new Error(`Cloud checksum did not match for ${remotePath}`);
+      }
+      if (
+        !(await this.localCopyUnchanged(
+          vaultPath,
+          localBytes === null ? null : md5(localBytes),
+        ))
+      ) {
+        return { status: "protected", vaultPath };
+      }
+    }
     await this.vault.writeBinary(vaultPath, bytes);
+    if (existing && existing.remoteId !== input.file.id) {
+      delete manifest.files[existing.remoteId];
+    }
     manifest.files[input.file.id] = entry;
     if (!callerManifest) {
       await saveManifest(this.vault, this.manifestPath, manifest);
@@ -325,6 +404,112 @@ export class SyncService {
       status: "mirrored",
       vaultPath,
       ...(pageCount !== undefined ? { pageCount } : {}),
+    };
+  }
+
+  async mirrorDeviceNotebook(
+    file: DeviceFileEntry,
+    source: string,
+    download: () => Promise<Uint8Array>,
+    manifest: SyncManifest,
+  ): Promise<MirrorResult> {
+    const remotePath = `/${normalizeRemotePath(file.relativePath)}`;
+    const defaultPath = mirrorFilePath(
+      this.targetFolder,
+      remotePath,
+      file.name,
+    );
+    const entries = Object.values(manifest.files);
+    const exactMatches = entries.filter(
+      (entry) => entry.remotePath === remotePath,
+    );
+    const existing = exactMatches[0];
+    const vaultPath = existing?.vaultPath ?? defaultPath;
+    if (
+      exactMatches.length > 1 ||
+      !vaultPath.startsWith(`${this.targetFolder}/`) ||
+      entries.some(
+        (entry) =>
+          entry.remoteId !== existing?.remoteId &&
+          mirrorPathKey(entry.vaultPath) === mirrorPathKey(vaultPath),
+      )
+    ) {
+      return { status: "source-conflict", vaultPath };
+    }
+
+    const localMd5 = await this.localChecksum(vaultPath);
+    if (localMd5 !== null && existing && !sameMd5(localMd5, existing.md5)) {
+      return { status: "protected", vaultPath };
+    }
+    const previous = existing?.deviceRevision;
+    if (
+      localMd5 !== null &&
+      file.modifiedAt &&
+      previous?.source === source &&
+      previous.modifiedAt === file.modifiedAt &&
+      previous.size === file.size
+    ) {
+      return {
+        status: sameMd5(localMd5, previous.md5) ? "skipped" : "source-conflict",
+        vaultPath,
+      };
+    }
+
+    const bytes = await download();
+    if (file.size > 0 && bytes.byteLength !== file.size) {
+      throw new Error(
+        "Notebook size changed during download. Run the Wi-Fi download again.",
+      );
+    }
+    const checksum = md5(bytes);
+    if (localMd5 !== null && !existing && !sameMd5(localMd5, checksum)) {
+      return { status: "protected", vaultPath };
+    }
+    if (
+      previous &&
+      existing &&
+      !sameMd5(checksum, existing.md5) &&
+      sameMd5(checksum, previous.md5)
+    ) {
+      return { status: "source-conflict", vaultPath };
+    }
+    const shouldWrite = localMd5 === null || !sameMd5(localMd5, checksum);
+    const pageCount =
+      shouldWrite || existing?.pageCount === undefined
+        ? await this.readNotebookPageCount(vaultPath, checksum, bytes)
+        : existing.pageCount;
+    const id = existing?.remoteId ?? `device:${remotePath}`;
+    const awaitingCloud =
+      !existing || existing.awaitingCloud || !sameMd5(existing.md5, checksum);
+    if (shouldWrite) {
+      if (!(await this.localCopyUnchanged(vaultPath, localMd5))) {
+        return { status: "protected", vaultPath };
+      }
+      await this.vault.writeBinary(vaultPath, bytes);
+    }
+    manifest.files[id] = {
+      ...existing,
+      remoteId: id,
+      directoryId: existing?.directoryId ?? "",
+      fileName: file.name,
+      remotePath,
+      md5: checksum,
+      updateTime: existing?.updateTime ?? 0,
+      vaultPath,
+      syncedAt: this.now().toISOString(),
+      pageCount,
+      deviceRevision: {
+        md5: checksum,
+        source,
+        size: file.size,
+        ...(file.modifiedAt ? { modifiedAt: file.modifiedAt } : {}),
+      },
+      ...(awaitingCloud ? { awaitingCloud: true } : {}),
+    };
+    return {
+      status: shouldWrite ? "mirrored" : "skipped",
+      vaultPath,
+      pageCount,
     };
   }
 
@@ -339,6 +524,13 @@ export class SyncService {
       return null;
     }
 
+    if (existing.awaitingCloud) {
+      return {
+        remotePath: existing.remotePath,
+        vaultPath: existing.vaultPath,
+        status: "protected",
+      };
+    }
     const localBytes = await this.vault.readBinary(existing.vaultPath);
     if (localBytes !== null && !sameMd5(md5(localBytes), existing.md5)) {
       return {
@@ -358,6 +550,39 @@ export class SyncService {
       vaultPath: existing.vaultPath,
       status: "removed",
     };
+  }
+
+  private async readNotebookPageCount(
+    path: string,
+    revision: string,
+    bytes: Uint8Array,
+  ): Promise<number> {
+    const session = await this.notebooks.open({
+      path: `candidate:${revision}:${path}`,
+      revision,
+      bytes,
+      transfer: "copy",
+    });
+    try {
+      return session.descriptor.pageCount;
+    } finally {
+      session.close();
+    }
+  }
+
+  private async localCopyUnchanged(
+    path: string,
+    before: string | null,
+  ): Promise<boolean> {
+    const after = await this.localChecksum(path);
+    return before === null || after === null
+      ? before === after
+      : sameMd5(before, after);
+  }
+
+  private async localChecksum(path: string): Promise<string | null> {
+    const bytes = await this.vault.readBinary(path);
+    return bytes === null ? null : md5(bytes);
   }
 
   private downloadError(file: CloudFile, error: unknown): Error {

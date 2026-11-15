@@ -28,6 +28,8 @@ export interface InstanceState {
   pairBaselines: Record<string, PairBaseline>;
   mirrorDirectories: Record<string, MirrorDirectoryState>;
   lastSendDestination: SendDestination | null;
+  deviceAddress: string;
+  deviceFolders: string;
   performanceDiagnostics: PerformanceDiagnosticsSnapshot;
 }
 
@@ -47,6 +49,8 @@ export const emptyInstanceState = (): InstanceState => ({
   pairBaselines: {},
   mirrorDirectories: {},
   lastSendDestination: null,
+  deviceAddress: "",
+  deviceFolders: "",
   performanceDiagnostics: { active: [], recent: [] },
 });
 
@@ -140,6 +144,10 @@ const parseInstanceState = (value: unknown): InstanceState | null => {
   const state = JSON.parse(JSON.stringify(value)) as InstanceState;
   state.lastFullSyncAt ??= null;
   state.mirrorDirectories ??= {};
+  state.deviceAddress =
+    typeof value.deviceAddress === "string" ? value.deviceAddress : "";
+  state.deviceFolders =
+    typeof value.deviceFolders === "string" ? value.deviceFolders : "";
   state.performanceDiagnostics = normalizePerformanceDiagnostics(
     value.performanceDiagnostics,
   );

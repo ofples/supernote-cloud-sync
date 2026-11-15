@@ -49,6 +49,7 @@ const STATUS_LABELS: Record<CloudBrowserSyncStatus, string> = {
   included: "Included",
   downloaded: "Downloaded",
   "update-available": "Update available",
+  "device-version": "Device copy kept",
   "writable-sync": "Paired folder",
 };
 
