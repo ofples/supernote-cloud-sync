@@ -134,6 +134,20 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
           .onClick(() => this.syncPlugin.openWifiMirror(() => this.display()));
         if (wifiReason) button.setTooltip(wifiReason);
       });
+    new Setting(container)
+      .setName("Reuse Cloud copies on first Wi-Fi sync")
+      .setDesc(
+        "Keep a verified Cloud copy when the tablet reports the same size and an earlier date. This assumes both devices use the same time zone. Different versions can have the same size. Turn this off to verify reused copies on the next Wi-Fi sync.",
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.syncPlugin.reuseCloudCopiesOnWifi)
+          .onChange((value) =>
+            this.syncPlugin.updateInstanceExecutionSettings({
+              reuseCloudCopiesOnWifi: value,
+            }),
+          ),
+      );
   }
 
   private renderAutomations(container: HTMLElement): void {

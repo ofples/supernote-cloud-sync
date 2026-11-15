@@ -11,10 +11,12 @@ import {
 import {
   loadManifest,
   saveManifest,
+  type DeviceRevision,
   type SyncManifest,
   type SyncManifestFile,
 } from "./manifest";
 import type { VaultStore } from "./vault-store";
+import { canReuseCloudCopyOnWifi } from "./wifi-cloud-baseline";
 
 interface SyncServiceOptions {
   cloud: CloudDownloadPort;
@@ -33,6 +35,7 @@ export interface MirrorResult {
   status: "mirrored" | "skipped" | "protected" | "source-conflict";
   vaultPath: string;
   pageCount?: number;
+  reusedCloudCopy?: true;
 }
 
 export interface MirroredFileRemovalResult {
@@ -412,6 +415,7 @@ export class SyncService {
     source: string,
     download: () => Promise<Uint8Array>,
     manifest: SyncManifest,
+    reuseCloudCopy = false,
   ): Promise<MirrorResult> {
     const remotePath = `/${normalizeRemotePath(file.relativePath)}`;
     const defaultPath = mirrorFilePath(
@@ -437,15 +441,52 @@ export class SyncService {
       return { status: "source-conflict", vaultPath };
     }
 
-    const localMd5 = await this.localChecksum(vaultPath);
+    const local = await this.localRevision(vaultPath);
+    const localMd5 = local?.md5 ?? null;
     if (localMd5 !== null && existing && !sameMd5(localMd5, existing.md5)) {
       return { status: "protected", vaultPath };
     }
     const previous = existing?.deviceRevision;
+    const deviceRevision = (checksum: string): DeviceRevision => ({
+      md5: checksum,
+      source,
+      size: file.size,
+      ...(file.modifiedAt ? { modifiedAt: file.modifiedAt } : {}),
+    });
+
+    if (
+      reuseCloudCopy &&
+      existing &&
+      !existing.awaitingCloud &&
+      !isDeviceOnlyId(existing.remoteId) &&
+      !previous &&
+      local &&
+      canReuseCloudCopyOnWifi({
+        cloudUpdateTime: existing.updateTime,
+        deviceModifiedAt: file.modifiedAt,
+        deviceSize: file.size,
+        localSize: local.size,
+        now: this.now().getTime(),
+      })
+    ) {
+      manifest.files[existing.remoteId] = {
+        ...existing,
+        deviceRevision: { ...deviceRevision(local.md5), reusedCloudCopy: true },
+      };
+      return {
+        status: "skipped",
+        vaultPath,
+        reusedCloudCopy: true,
+        ...(existing.pageCount !== undefined
+          ? { pageCount: existing.pageCount }
+          : {}),
+      };
+    }
     if (
       localMd5 !== null &&
       file.modifiedAt &&
       previous?.source === source &&
+      (!previous.reusedCloudCopy || reuseCloudCopy) &&
       previous.modifiedAt === file.modifiedAt &&
       previous.size === file.size
     ) {
@@ -471,6 +512,12 @@ export class SyncService {
       !sameMd5(checksum, existing.md5) &&
       sameMd5(checksum, previous.md5)
     ) {
+      if (previous.reusedCloudCopy) {
+        manifest.files[existing.remoteId] = {
+          ...existing,
+          deviceRevision: deviceRevision(checksum),
+        };
+      }
       return { status: "source-conflict", vaultPath };
     }
     const shouldWrite = localMd5 === null || !sameMd5(localMd5, checksum);
@@ -498,12 +545,7 @@ export class SyncService {
       vaultPath,
       syncedAt: this.now().toISOString(),
       pageCount,
-      deviceRevision: {
-        md5: checksum,
-        source,
-        size: file.size,
-        ...(file.modifiedAt ? { modifiedAt: file.modifiedAt } : {}),
-      },
+      deviceRevision: deviceRevision(checksum),
       ...(awaitingCloud ? { awaitingCloud: true } : {}),
     };
     return {
@@ -574,15 +616,17 @@ export class SyncService {
     path: string,
     before: string | null,
   ): Promise<boolean> {
-    const after = await this.localChecksum(path);
+    const after = (await this.localRevision(path))?.md5 ?? null;
     return before === null || after === null
       ? before === after
       : sameMd5(before, after);
   }
 
-  private async localChecksum(path: string): Promise<string | null> {
+  private async localRevision(
+    path: string,
+  ): Promise<{ md5: string; size: number } | null> {
     const bytes = await this.vault.readBinary(path);
-    return bytes === null ? null : md5(bytes);
+    return bytes === null ? null : { md5: md5(bytes), size: bytes.byteLength };
   }
 
   private downloadError(file: CloudFile, error: unknown): Error {

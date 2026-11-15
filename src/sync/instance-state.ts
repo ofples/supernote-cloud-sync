@@ -30,6 +30,7 @@ export interface InstanceState {
   mirrorDirectories: Record<string, MirrorDirectoryState>;
   lastSendDestination: SendDestination | null;
   deviceAddress: string;
+  reuseCloudCopiesOnWifi: boolean;
   readerTheme: ReaderTheme | null;
   performanceDiagnostics: PerformanceDiagnosticsSnapshot;
 }
@@ -51,6 +52,7 @@ export const emptyInstanceState = (): InstanceState => ({
   mirrorDirectories: {},
   lastSendDestination: null,
   deviceAddress: "",
+  reuseCloudCopiesOnWifi: false,
   readerTheme: null,
   performanceDiagnostics: { active: [], recent: [] },
 });
@@ -148,6 +150,7 @@ const parseInstanceState = (value: unknown): InstanceState | null => {
   state.mirrorDirectories ??= {};
   state.deviceAddress =
     typeof value.deviceAddress === "string" ? value.deviceAddress : "";
+  state.reuseCloudCopiesOnWifi = value.reuseCloudCopiesOnWifi === true;
   state.readerTheme =
     value.readerTheme === "light" || value.readerTheme === "dark"
       ? value.readerTheme

@@ -4,6 +4,11 @@ All notable changes to Supernote Cloud Sync are documented here.
 
 The project uses Semantic Versioning.
 
+## 1.0.5-wifi.5
+
+- Add an opt-in, device-local shortcut to reuse verified Cloud copies during the
+  first Wi-Fi sync when notebook size and tablet timestamp qualify.
+
 ## 1.0.5-wifi.4
 
 - Share the selected Mirror folder list between Cloud and Wi-Fi sync actions.

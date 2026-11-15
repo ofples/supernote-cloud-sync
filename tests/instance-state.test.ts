@@ -18,9 +18,9 @@ describe("InstanceStateStore", () => {
   it("defaults execution and authentication to safe device-local values", () => {
     const storage = new MemoryLocalStorage();
 
-    expect(new InstanceStateStore(storage).load()).toEqual(
-      emptyInstanceState(),
-    );
+    const state = new InstanceStateStore(storage).load();
+    expect(state).toEqual(emptyInstanceState());
+    expect(state.reuseCloudCopiesOnWifi).toBe(false);
   });
 
   it("round-trips session, controls, Pair state, and device-local diagnostics", () => {
@@ -32,6 +32,7 @@ describe("InstanceStateStore", () => {
       readerTheme: "light" as const,
       autoSyncMinutes: 30,
       runAutomationsOnThisDevice: true,
+      reuseCloudCopiesOnWifi: true,
       lastSendDestination: {
         directoryId: "destination",
         remotePath: "Document/Shared",

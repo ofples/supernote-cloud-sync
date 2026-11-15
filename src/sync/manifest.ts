@@ -24,6 +24,8 @@ export interface DeviceRevision {
   source: string;
   size: number;
   modifiedAt?: string;
+  /** The checksum came from a verified Cloud copy, without fetching tablet bytes. */
+  reusedCloudCopy?: true;
 }
 
 export interface SyncManifestFile {

@@ -254,6 +254,14 @@ Cloud resolves Wi-Fi selections by exact path and may report them missing until
 they are uploaded. Automatic sync uses Cloud. When a Cloud file disappears, its
 unchanged mirrored copy moves to the trash configured in Obsidian.
 
+The device-local **Reuse Cloud copies on first Wi-Fi sync** option can skip a
+first Wi-Fi download when a notebook has the same size and an older tablet
+timestamp than its verified Cloud copy. This is a fast heuristic: matching size
+and timestamps do not prove that notebook contents match. Keep the tablet and
+this device on the same time zone. Turning the option off makes Wi-Fi verify
+copies it previously reused this way. Normal metadata caching after a verified
+Wi-Fi download is unchanged.
+
 Do not edit mirrored files as a way to upload changes. Treat the Mirror as a
 Cloud-owned local view.
 

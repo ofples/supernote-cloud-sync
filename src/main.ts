@@ -413,6 +413,10 @@ export default class SupernoteSyncPlugin extends Plugin {
     return this.instanceState.runAutomationsOnThisDevice;
   }
 
+  get reuseCloudCopiesOnWifi(): boolean {
+    return this.instanceState.reuseCloudCopiesOnWifi;
+  }
+
   private get downloadBlockingReason(): string | null {
     if (this.syncInProgress) {
       return "Wait for the current Supernote sync to finish.";
@@ -892,6 +896,7 @@ export default class SupernoteSyncPlugin extends Plugin {
   async updateInstanceExecutionSettings(update: {
     autoSyncMinutes?: number;
     runAutomationsOnThisDevice?: boolean;
+    reuseCloudCopiesOnWifi?: boolean;
   }): Promise<void> {
     if (update.autoSyncMinutes !== undefined) {
       this.instanceState.autoSyncMinutes = update.autoSyncMinutes;
@@ -900,6 +905,9 @@ export default class SupernoteSyncPlugin extends Plugin {
     if (update.runAutomationsOnThisDevice !== undefined) {
       this.instanceState.runAutomationsOnThisDevice =
         update.runAutomationsOnThisDevice;
+    }
+    if (update.reuseCloudCopiesOnWifi !== undefined) {
+      this.instanceState.reuseCloudCopiesOnWifi = update.reuseCloudCopiesOnWifi;
     }
     this.instanceStateStore.save(this.instanceState);
   }
@@ -2046,6 +2054,7 @@ export default class SupernoteSyncPlugin extends Plugin {
     if (blocked) {
       throw new Error(blocked);
     }
+    const reuseCloudCopies = !openNotebook && this.reuseCloudCopiesOnWifi;
     this.syncInProgress = true;
     const activity = this.runs.start({
       kind: "sync",
@@ -2087,6 +2096,7 @@ export default class SupernoteSyncPlugin extends Plugin {
       }
       let downloaded = 0;
       let unchanged = 0;
+      let reusedCloudCopies = 0;
       let openedPath: string | undefined;
       await transaction.run(async (manifest) => {
         for (const group of groups.values()) {
@@ -2107,6 +2117,7 @@ export default class SupernoteSyncPlugin extends Plugin {
                 return client.downloadFile(file.relativePath);
               },
               manifest,
+              reuseCloudCopies,
             );
             switch (result.status) {
               case "mirrored":
@@ -2115,7 +2126,15 @@ export default class SupernoteSyncPlugin extends Plugin {
                 openedPath = result.vaultPath;
                 break;
               case "skipped":
-                unchanged += 1;
+                if (result.reusedCloudCopy) {
+                  reusedCloudCopies += 1;
+                  activity.append(
+                    "stdout",
+                    `Reused the Cloud copy of ${result.vaultPath}.\n`,
+                  );
+                } else {
+                  unchanged += 1;
+                }
                 openedPath = result.vaultPath;
                 break;
               case "protected":
@@ -2138,6 +2157,9 @@ export default class SupernoteSyncPlugin extends Plugin {
       runAutomations = downloaded > 0;
       const summary =
         `${downloaded} downloaded, ${unchanged} unchanged` +
+        (reusedCloudCopies > 0
+          ? `, ${reusedCloudCopies} reused from Cloud`
+          : "") +
         (warnings.length ? `, ${warnings.length} need attention.` : ".");
       for (const warning of warnings) {
         activity.append("stderr", warning + "\n");
@@ -2153,7 +2175,10 @@ export default class SupernoteSyncPlugin extends Plugin {
           );
         }
         await this.app.workspace.getLeaf("tab").openFile(file);
-      } else if (downloaded + unchanged === 0 && warnings[0]) {
+      } else if (
+        downloaded + unchanged + reusedCloudCopies === 0 &&
+        warnings[0]
+      ) {
         throw new Error(warnings[0]);
       }
       activity.finish(syncCompletionOutcome(warnings.length));
