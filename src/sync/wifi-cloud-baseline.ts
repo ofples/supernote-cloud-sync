@@ -14,11 +14,6 @@ export function canReuseCloudCopyOnWifi(input: {
     input;
 
   if (
-    !Number.isFinite(cloudUpdateTime) ||
-    !Number.isFinite(now) ||
-    cloudUpdateTime <= 0 ||
-    now <= 0 ||
-    cloudUpdateTime > now ||
     !Number.isSafeInteger(deviceSize) ||
     !Number.isSafeInteger(localSize) ||
     deviceSize <= 0 ||
@@ -28,6 +23,24 @@ export function canReuseCloudCopyOnWifi(input: {
     return false;
   }
 
+  return isDeviceOlderThanCloud({ cloudUpdateTime, deviceModifiedAt, now });
+}
+
+export function isDeviceOlderThanCloud(input: {
+  cloudUpdateTime: number;
+  deviceModifiedAt: string | undefined;
+  now: number;
+}): boolean {
+  const { cloudUpdateTime, deviceModifiedAt, now } = input;
+  if (
+    !Number.isFinite(cloudUpdateTime) ||
+    !Number.isFinite(now) ||
+    cloudUpdateTime <= 0 ||
+    now <= 0 ||
+    cloudUpdateTime > now
+  ) {
+    return false;
+  }
   const deviceTime = parseDeviceLocalTime(deviceModifiedAt);
   return deviceTime !== undefined && deviceTime < cloudUpdateTime;
 }

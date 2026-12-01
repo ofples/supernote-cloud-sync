@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { canReuseCloudCopyOnWifi } from "../src/sync/wifi-cloud-baseline";
+import {
+  canReuseCloudCopyOnWifi,
+  isDeviceOlderThanCloud,
+} from "../src/sync/wifi-cloud-baseline";
 
 const now = new Date(2026, 10, 15, 12, 0).getTime();
 const laterCloudUpdate = new Date(2026, 10, 10, 5, 0).getTime();
@@ -84,6 +87,49 @@ describe("canReuseCloudCopyOnWifi", () => {
     expect(canReuseCloudCopyOnWifi(input({ localSize: 1235 }))).toBe(false);
     expect(
       canReuseCloudCopyOnWifi(input({ deviceSize: Number.POSITIVE_INFINITY })),
+    ).toBe(false);
+  });
+});
+
+describe("isDeviceOlderThanCloud", () => {
+  it("uses the same strict tablet timestamp parsing as Cloud-copy reuse", () => {
+    expect(
+      isDeviceOlderThanCloud({
+        cloudUpdateTime: laterCloudUpdate,
+        deviceModifiedAt: "2026-11-10 04:27",
+        now,
+      }),
+    ).toBe(true);
+    for (const deviceModifiedAt of [
+      undefined,
+      "",
+      "2026-02-30 12:00",
+      "2026-11-10T04:27:00Z",
+    ]) {
+      expect(
+        isDeviceOlderThanCloud({
+          cloudUpdateTime: laterCloudUpdate,
+          deviceModifiedAt,
+          now,
+        }),
+      ).toBe(false);
+    }
+  });
+
+  it("rejects invalid or future Cloud timestamps", () => {
+    expect(
+      isDeviceOlderThanCloud({
+        cloudUpdateTime: 0,
+        deviceModifiedAt: "2026-11-10 04:27",
+        now,
+      }),
+    ).toBe(false);
+    expect(
+      isDeviceOlderThanCloud({
+        cloudUpdateTime: now + 1,
+        deviceModifiedAt: "2026-11-10 04:27",
+        now,
+      }),
     ).toBe(false);
   });
 });

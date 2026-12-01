@@ -4,6 +4,14 @@ All notable changes to Supernote Cloud Sync are documented here.
 
 The project uses Semantic Versioning.
 
+## 1.0.5-wifi.7
+
+- Reuse locally checksum-verified Cloud copies during Wi-Fi sync after the
+  tablet address changes, and retain divergent older tablet versions for
+  Activity review.
+- Clarify the same-size and earlier-date heuristic and its same-time-zone
+  assumption.
+
 ## 1.0.5-wifi.6
 
 - Surface actionable Wi-Fi notebook conflicts in Activity with Keep vault copy,

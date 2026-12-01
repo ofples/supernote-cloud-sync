@@ -2088,6 +2088,12 @@ export default class SupernoteSyncPlugin extends Plugin {
     let runAutomations = false;
     try {
       activity.append("stdout", "Checking notebooks over Wi-Fi.\n");
+      activity.append(
+        "stdout",
+        reuseCloudCopies
+          ? "Reuse of existing Cloud copies is enabled. Matching files will be kept, including after a Wi-Fi address change.\n"
+          : "Reuse of Cloud copies is disabled. Unverified tablet copies will be downloaded for comparison.\n",
+      );
       const { files, warnings } = await loadFiles();
       if (files.length === 0) {
         if (warnings.length > 0) throw new Error(warnings.join("\n"));
@@ -2135,12 +2141,17 @@ export default class SupernoteSyncPlugin extends Plugin {
           }
           const file = group[0]!;
           const conflictId = wifiMirrorConflictId(source, file.relativePath);
+          let downloadStarted = false;
           try {
             const result = await service.mirrorDeviceNotebook(
               file,
               source,
               async () => {
-                activity.append("stdout", `Checking ${file.relativePath}.\n`);
+                downloadStarted = true;
+                activity.append(
+                  "stdout",
+                  `Downloading ${file.relativePath}.\n`,
+                );
                 return client.downloadFile(file.relativePath);
               },
               manifest,
@@ -2210,12 +2221,29 @@ export default class SupernoteSyncPlugin extends Plugin {
                 break;
               case "source-conflict":
                 warnings.push(
-                  "Versions or paths disagree for " + result.vaultPath,
+                  result.wifiConflictReason
+                    ? `${result.vaultPath}: ${result.wifiConflictReason}`
+                    : "Versions or paths disagree for " + result.vaultPath,
                 );
                 break;
             }
           } catch (error) {
-            warnings.push(file.relativePath + " — " + errorMessage(error));
+            const warning = file.relativePath + " — " + errorMessage(error);
+            warnings.push(warning);
+            if (downloadStarted) {
+              const parent = file.relativePath.slice(
+                0,
+                Math.max(0, file.relativePath.lastIndexOf("/")),
+              );
+              try {
+                await client.listDirectory(parent);
+              } catch {
+                warnings.push(
+                  "The Supernote connection is unavailable. Stopped Wi-Fi downloads and kept the remaining vault files. Leave Browse & Access open, then sync again.",
+                );
+                break;
+              }
+            }
           }
         }
       });

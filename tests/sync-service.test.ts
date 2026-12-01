@@ -879,6 +879,332 @@ describe("SyncService mirror", () => {
     );
   });
 
+  it("carries a verified Cloud reuse baseline across Wi-Fi addresses", async () => {
+    const vault = new MemoryVault();
+    const cloudBytes = new Uint8Array([3, 4]);
+    const { cloud, service } = createService(
+      vault,
+      {
+        url: "https://download.example/matching.note",
+        md5: bytesMd5(cloudBytes),
+      },
+      () => new Date(2026, 6, 26, 12, 0),
+    );
+    cloud.download.mockResolvedValue(cloudBytes);
+    const manifest = emptyManifest();
+    const cloudFile = {
+      ...file,
+      size: cloudBytes.length,
+      updateTime: new Date(2026, 6, 24, 11, 30).getTime(),
+    };
+    await service.mirrorFile(
+      { file: cloudFile, remotePath: `/${deviceFile().relativePath}` },
+      manifest,
+    );
+
+    const wifi = deviceFile({ modifiedAt: "2026-07-24 11:00:00" });
+    await service.mirrorDeviceNotebook(
+      wifi,
+      "192.168.1.20:8089",
+      async () => cloudBytes,
+      manifest,
+      true,
+    );
+    const download = vi.fn(async () => cloudBytes);
+
+    await expect(
+      service.mirrorDeviceNotebook(
+        wifi,
+        "192.168.1.21:8089",
+        download,
+        manifest,
+        true,
+      ),
+    ).resolves.toMatchObject({ status: "skipped", reusedCloudCopy: true });
+    expect(download).not.toHaveBeenCalled();
+    expect(manifest.files[cloudFile.id]?.deviceRevision).toMatchObject({
+      md5: bytesMd5(cloudBytes),
+      source: "192.168.1.21:8089",
+      reusedCloudCopy: true,
+    });
+  });
+
+  it("keeps a newer same-size Cloud copy when an older tablet reconnects", async () => {
+    const vault = new MemoryVault();
+    const originalCloudBytes = new Uint8Array([3, 4]);
+    const newerCloudBytes = new Uint8Array([8, 9]);
+    const { cloud, service } = createService(
+      vault,
+      {
+        url: "https://download.example/old.note",
+        md5: bytesMd5(originalCloudBytes),
+      },
+      () => new Date(2026, 6, 26, 12, 0),
+    );
+    cloud.download.mockResolvedValue(originalCloudBytes);
+    const manifest = emptyManifest();
+    const cloudFile = {
+      ...file,
+      size: originalCloudBytes.length,
+      updateTime: new Date(2026, 6, 24, 11, 30).getTime(),
+    };
+    const mirrorInput = {
+      file: cloudFile,
+      remotePath: `/${deviceFile().relativePath}`,
+    };
+    await service.mirrorFile(mirrorInput, manifest);
+    await service.mirrorDeviceNotebook(
+      deviceFile({ modifiedAt: "2026-07-24 11:00:00" }),
+      "192.168.1.20:8089",
+      async () => originalCloudBytes,
+      manifest,
+      true,
+    );
+
+    cloud.getDownloadDescriptor.mockResolvedValueOnce({
+      url: "https://download.example/new.note",
+      md5: bytesMd5(newerCloudBytes),
+    });
+    cloud.download.mockResolvedValueOnce(newerCloudBytes);
+    await service.mirrorFile(
+      {
+        ...mirrorInput,
+        file: {
+          ...cloudFile,
+          updateTime: new Date(2026, 6, 25, 11, 30).getTime(),
+        },
+      },
+      manifest,
+    );
+    const path = manifest.files[cloudFile.id]!.vaultPath;
+    const download = vi.fn(async () => originalCloudBytes);
+
+    await expect(
+      service.mirrorDeviceNotebook(
+        deviceFile({ modifiedAt: "2026-07-24 11:00:00" }),
+        "192.168.1.20:8089",
+        download,
+        manifest,
+        true,
+      ),
+    ).resolves.toMatchObject({ status: "skipped", reusedCloudCopy: true });
+    expect(download).not.toHaveBeenCalled();
+
+    await expect(
+      service.mirrorDeviceNotebook(
+        deviceFile({ modifiedAt: "2026-07-24 11:00:00" }),
+        "192.168.1.21:8089",
+        download,
+        manifest,
+        true,
+      ),
+    ).resolves.toMatchObject({ status: "skipped", reusedCloudCopy: true });
+    expect(download).not.toHaveBeenCalled();
+    expect(vault.binary.get(path)).toEqual(newerCloudBytes);
+    expect(manifest.files[cloudFile.id]?.md5).toBe(bytesMd5(newerCloudBytes));
+  });
+
+  it("protects Cloud from a larger Cloud revision when an older tablet reconnects", async () => {
+    const vault = new MemoryVault();
+    const initialCloudBytes = new Uint8Array([3, 4]);
+    const largerCloudBytes = new Uint8Array([3, 4, 5]);
+    const olderDeviceBytes = new Uint8Array([7, 8]);
+    const { cloud, service } = createService(
+      vault,
+      {
+        url: "https://download.example/old.note",
+        md5: bytesMd5(initialCloudBytes),
+      },
+      () => new Date(2026, 6, 26, 12, 0),
+    );
+    cloud.download.mockResolvedValue(initialCloudBytes);
+    const manifest = emptyManifest();
+    const cloudFile = {
+      ...file,
+      size: initialCloudBytes.length,
+      updateTime: new Date(2026, 6, 24, 11, 30).getTime(),
+    };
+    const mirrorInput = {
+      file: cloudFile,
+      remotePath: `/${deviceFile().relativePath}`,
+    };
+    await service.mirrorFile(mirrorInput, manifest);
+    await service.mirrorDeviceNotebook(
+      deviceFile({ modifiedAt: "2026-07-24 11:00:00" }),
+      "192.168.1.20:8089",
+      async () => initialCloudBytes,
+      manifest,
+      true,
+    );
+
+    cloud.getDownloadDescriptor.mockResolvedValueOnce({
+      url: "https://download.example/larger.note",
+      md5: bytesMd5(largerCloudBytes),
+    });
+    cloud.download.mockResolvedValueOnce(largerCloudBytes);
+    await service.mirrorFile(
+      {
+        ...mirrorInput,
+        file: {
+          ...cloudFile,
+          size: largerCloudBytes.length,
+          updateTime: new Date(2026, 6, 25, 11, 30).getTime(),
+        },
+      },
+      manifest,
+    );
+    const path = manifest.files[cloudFile.id]!.vaultPath;
+    const wifi = deviceFile({ modifiedAt: "2026-07-24 11:00:00" });
+    const download = vi.fn(async () => olderDeviceBytes);
+    await expect(
+      service.mirrorDeviceNotebook(
+        wifi,
+        "192.168.1.21:8089",
+        download,
+        manifest,
+        true,
+      ),
+    ).resolves.toMatchObject({
+      status: "source-conflict",
+      wifiVersions: { localMd5: bytesMd5(largerCloudBytes) },
+    });
+    expect(download).not.toHaveBeenCalled();
+    expect(vault.binary.get(path)).toEqual(largerCloudBytes);
+    expect(manifest.files[cloudFile.id]?.md5).toBe(bytesMd5(largerCloudBytes));
+
+    const conflict: WifiMirrorConflict = {
+      id: "wifi-conflict",
+      address: "http://192.168.1.21:8089",
+      source: "192.168.1.21:8089",
+      vaultPath: path,
+      file: wifi,
+      localMd5: bytesMd5(largerCloudBytes),
+    };
+    await service.resolveWifiMirrorConflict(
+      conflict,
+      "use-device",
+      manifest,
+      download,
+      async () => {
+        throw new Error("Use Supernote must not create a sibling");
+      },
+    );
+    expect(download).toHaveBeenCalledOnce();
+    expect(vault.binary.get(path)).toEqual(olderDeviceBytes);
+  });
+
+  it("downloads after an address change when reuse is disabled and surfaces older differing bytes", async () => {
+    const vault = new MemoryVault();
+    const cloudBytes = new Uint8Array([3, 4]);
+    const oldDeviceBytes = new Uint8Array([7, 8]);
+    const { cloud, service } = createService(
+      vault,
+      {
+        url: "https://download.example/matching.note",
+        md5: bytesMd5(cloudBytes),
+      },
+      () => new Date(2026, 6, 26, 12, 0),
+    );
+    cloud.download.mockResolvedValue(cloudBytes);
+    const manifest = emptyManifest();
+    const cloudFile = {
+      ...file,
+      size: cloudBytes.length,
+      updateTime: new Date(2026, 6, 24, 11, 30).getTime(),
+    };
+    await service.mirrorFile(
+      { file: cloudFile, remotePath: `/${deviceFile().relativePath}` },
+      manifest,
+    );
+    await service.mirrorDeviceNotebook(
+      deviceFile({ modifiedAt: "2026-07-24 11:00:00" }),
+      "192.168.1.20:8089",
+      async () => cloudBytes,
+      manifest,
+      true,
+    );
+
+    const sameBytesDownload = vi.fn(async () => cloudBytes);
+    await expect(
+      service.mirrorDeviceNotebook(
+        deviceFile({ modifiedAt: "2026-07-24 11:00:00" }),
+        "192.168.1.21:8089",
+        sameBytesDownload,
+        manifest,
+        false,
+      ),
+    ).resolves.toMatchObject({ status: "skipped" });
+    expect(sameBytesDownload).toHaveBeenCalledOnce();
+
+    const changedFile = deviceFile({ modifiedAt: "2026-07-24 10:59:00" });
+    const olderBytesDownload = vi.fn(async () => oldDeviceBytes);
+    await expect(
+      service.mirrorDeviceNotebook(
+        changedFile,
+        "192.168.1.21:8089",
+        olderBytesDownload,
+        manifest,
+        false,
+      ),
+    ).resolves.toMatchObject({
+      status: "source-conflict",
+      wifiVersions: {
+        localMd5: bytesMd5(cloudBytes),
+        deviceMd5: bytesMd5(oldDeviceBytes),
+      },
+    });
+    expect(olderBytesDownload).toHaveBeenCalledOnce();
+    expect(vault.binary.get(manifest.files[cloudFile.id]!.vaultPath)).toEqual(
+      cloudBytes,
+    );
+  });
+
+  it("downloads when a timestamp or reusable Cloud baseline is unavailable", async () => {
+    const vault = new MemoryVault();
+    const cloudBytes = new Uint8Array([3, 4]);
+    const { cloud, service } = createService(
+      vault,
+      {
+        url: "https://download.example/matching.note",
+        md5: bytesMd5(cloudBytes),
+      },
+      () => new Date(2026, 6, 26, 12, 0),
+    );
+    cloud.download.mockResolvedValue(cloudBytes);
+    const manifest = emptyManifest();
+    const cloudFile = {
+      ...file,
+      size: cloudBytes.length,
+      updateTime: new Date(2026, 6, 24, 11, 30).getTime(),
+    };
+    await service.mirrorFile(
+      { file: cloudFile, remotePath: `/${deviceFile().relativePath}` },
+      manifest,
+    );
+    const invalidTimestampDownload = vi.fn(async () => cloudBytes);
+    await expect(
+      service.mirrorDeviceNotebook(
+        deviceFile({ modifiedAt: "2026-02-30 12:00" }),
+        "192.168.1.21:8089",
+        invalidTimestampDownload,
+        manifest,
+        true,
+      ),
+    ).resolves.toMatchObject({ status: "skipped" });
+    expect(invalidTimestampDownload).toHaveBeenCalledOnce();
+
+    const missingBaselineManifest = emptyManifest();
+    const noBaselineDownload = vi.fn(async () => cloudBytes);
+    await service.mirrorDeviceNotebook(
+      deviceFile({ modifiedAt: "2026-07-24 11:00:00" }),
+      "192.168.1.22:8089",
+      noBaselineDownload,
+      missingBaselineManifest,
+      true,
+    );
+    expect(noBaselineDownload).toHaveBeenCalledOnce();
+  });
+
   it("falls back for different-size files and protects locally edited copies", async () => {
     const vault = new MemoryVault();
     const cloudBytes = new Uint8Array([3, 4]);

@@ -16,7 +16,10 @@ import {
   type SyncManifestFile,
 } from "./manifest";
 import type { VaultStore } from "./vault-store";
-import { canReuseCloudCopyOnWifi } from "./wifi-cloud-baseline";
+import {
+  canReuseCloudCopyOnWifi,
+  isDeviceOlderThanCloud,
+} from "./wifi-cloud-baseline";
 import {
   hasWifiFileRevision,
   sameWifiFileRevision,
@@ -46,6 +49,7 @@ export interface MirrorResult {
   reusedCloudCopy?: true;
   wifiVersions?: WifiMirrorVersions;
   wifiAcknowledged?: true;
+  wifiConflictReason?: string;
 }
 
 export interface MirroredFileRemovalResult {
@@ -449,9 +453,11 @@ export class SyncService {
     const conflict = (
       status: "protected" | "source-conflict",
       deviceMd5?: string,
+      reason?: string,
     ): MirrorResult => ({
       status,
       vaultPath,
+      ...(reason ? { wifiConflictReason: reason } : {}),
       ...(localMd5
         ? {
             wifiVersions: { localMd5, ...(deviceMd5 ? { deviceMd5 } : {}) },
@@ -476,14 +482,24 @@ export class SyncService {
       return conflict("protected", knownDeviceMd5);
     }
 
-    if (
-      reuseCloudCopy &&
+    const cloudCopyIsCurrent =
       existing &&
       !existing.awaitingCloud &&
       !isDeviceOnlyId(existing.remoteId) &&
-      !previous &&
-      !localEdit &&
       local &&
+      !localEdit;
+    const tabletIsOlder =
+      cloudCopyIsCurrent &&
+      isDeviceOlderThanCloud({
+        cloudUpdateTime: existing.updateTime,
+        deviceModifiedAt: file.modifiedAt,
+        now: this.now().getTime(),
+      });
+
+    if (
+      reuseCloudCopy &&
+      cloudCopyIsCurrent &&
+      (!sameDeviceMetadata || !previous || !sameMd5(previous.md5, local.md5)) &&
       canReuseCloudCopyOnWifi({
         cloudUpdateTime: existing.updateTime,
         deviceModifiedAt: file.modifiedAt,
@@ -507,6 +523,18 @@ export class SyncService {
           ? { pageCount: existing.pageCount }
           : {}),
       };
+    }
+    if (
+      reuseCloudCopy &&
+      tabletIsOlder &&
+      file.size > 0 &&
+      file.size !== local.size
+    ) {
+      return conflict(
+        "source-conflict",
+        knownDeviceMd5,
+        "The tablet reports an older, different-sized version. Kept the verified Cloud copy for review in Activity.",
+      );
     }
     if (
       localMd5 !== null &&
@@ -537,18 +565,21 @@ export class SyncService {
       return conflict("protected", checksum);
     }
     if (
-      previous &&
       existing &&
       !sameMd5(checksum, existing.md5) &&
-      sameMd5(checksum, previous.md5)
+      (tabletIsOlder || (previous && sameMd5(checksum, previous.md5)))
     ) {
-      if (previous.reusedCloudCopy) {
+      if (previous?.reusedCloudCopy) {
         manifest.files[existing.remoteId] = {
           ...existing,
           deviceRevision: this.deviceRevision(file, source, checksum),
         };
       }
-      return conflict("source-conflict", checksum);
+      return conflict(
+        "source-conflict",
+        checksum,
+        "The tablet and verified vault copies differ. Kept the vault copy for review in Activity.",
+      );
     }
     const shouldWrite = localMd5 === null || !sameMd5(localMd5, checksum);
     const pageCount =

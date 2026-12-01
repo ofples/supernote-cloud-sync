@@ -135,9 +135,9 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
         if (wifiReason) button.setTooltip(wifiReason);
       });
     new Setting(container)
-      .setName("Reuse Cloud copies on first Wi-Fi sync")
+      .setName("Reuse existing Cloud copies on Wi-Fi")
       .setDesc(
-        "Keep a verified Cloud copy when the tablet reports the same size and an earlier date. This assumes both devices use the same time zone. Different versions can have the same size. Turn this off to verify reused copies on the next Wi-Fi sync.",
+        "Reuse a locally checksum-verified Cloud copy when the tablet reports the same size and an earlier date, including after its address changes. This assumes the same time zone; different versions can have the same size.",
       )
       .addToggle((toggle) =>
         toggle
