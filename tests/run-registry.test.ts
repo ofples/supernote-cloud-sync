@@ -267,4 +267,114 @@ describe("RunRegistry", () => {
     expect(registry.record(run.id)?.label).toBe("Reconciling Pair");
     expect(registry.indicator().activeLabel).toBe("Reconciling Pair");
   });
+
+  it("tracks sync file transitions and returns isolated progress snapshots", () => {
+    const registry = new RunRegistry({ id: () => "sync-progress" });
+    const run = registry.start({
+      kind: "sync",
+      label: "Sync",
+      engine: "cloud",
+      model: "mirror",
+    });
+    const signals: string[] = [];
+    registry.subscribe((signal) => {
+      if (signal.type === "metadata") signals.push(signal.runId);
+    });
+    run.setSyncPhase("Checking cloud files");
+    run.setSyncFiles(["one.note", "one.note", "two.note"]);
+    run.updateSyncFile("one.note", "checking");
+    run.updateSyncFile("one.note", "downloaded", "Saved");
+    run.updateSyncFile("single.note", "needs-attention", "Conflict");
+
+    const snapshot = registry.record(run.id)!;
+    expect(snapshot.syncProgress).toEqual({
+      phase: "Checking cloud files",
+      files: [
+        { path: "one.note", status: "downloaded", detail: "Saved" },
+        { path: "two.note", status: "pending" },
+        { path: "single.note", status: "needs-attention", detail: "Conflict" },
+      ],
+    });
+    (
+      snapshot.syncProgress!.files as { path: string; status: string }[]
+    )[0]!.status = "failed";
+    expect(registry.record(run.id)?.syncProgress?.files[0]?.status).toBe(
+      "downloaded",
+    );
+    expect(signals).toEqual([run.id, run.id, run.id, run.id, run.id]);
+  });
+
+  it("marks unfinished sync files at completion and retains resolved outcomes", () => {
+    let time = 0;
+    const registry = new RunRegistry({
+      id: (() => {
+        let i = 0;
+        return () => `r${++i}`;
+      })(),
+      now: () => ++time,
+      maxCompleted: 1,
+    });
+    const failed = registry.start({
+      kind: "sync",
+      label: "Failed",
+      engine: "cloud",
+      model: "mirror",
+    });
+    failed.setSyncFiles(["pending", "checking", "downloading", "done"]);
+    failed.updateSyncFile("checking", "checking");
+    failed.updateSyncFile("downloading", "downloading");
+    failed.updateSyncFile("done", "unchanged");
+    failed.finish("failed");
+    expect(registry.record(failed.id)?.syncProgress?.files).toEqual([
+      { path: "pending", status: "not-checked" },
+      {
+        path: "checking",
+        status: "failed",
+        detail: "Interrupted when the sync run ended.",
+      },
+      {
+        path: "downloading",
+        status: "failed",
+        detail: "Interrupted when the sync run ended.",
+      },
+      { path: "done", status: "unchanged" },
+    ]);
+    const newer = registry.start({
+      kind: "sync",
+      label: "New",
+      engine: "cloud",
+      model: "mirror",
+    });
+    newer.finish("succeeded");
+    const newest = registry.start({
+      kind: "sync",
+      label: "Newest",
+      engine: "cloud",
+      model: "mirror",
+    });
+    newest.finish("succeeded");
+    expect(registry.record(failed.id)).toBeUndefined();
+    expect(registry.record(newest.id)?.syncProgress).toBeUndefined();
+  });
+
+  it("marks interrupted sync files not-checked on non-failure completion", () => {
+    const registry = new RunRegistry();
+    const run = registry.start({
+      kind: "sync",
+      label: "Sync",
+      engine: "cloud",
+      model: "mirror",
+    });
+    run.updateSyncFile("file.note", "downloading");
+    run.finish("cancelled");
+    expect(registry.record(run.id)?.syncProgress?.files).toEqual([
+      {
+        path: "file.note",
+        status: "not-checked",
+        detail: "Not completed before the sync run ended.",
+      },
+    ]);
+    run.updateSyncFile("late.note", "downloaded");
+    expect(registry.record(run.id)?.syncProgress?.files).toHaveLength(1);
+  });
 });

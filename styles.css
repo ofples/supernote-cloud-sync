@@ -1176,6 +1176,96 @@ body.supernote-mobile-reader-active .mobile-navbar {
   gap: var(--size-4-3);
 }
 
+.supernote-sync-progress-view {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  display: grid;
+  gap: var(--size-4-2);
+  margin-block: var(--size-4-2);
+  min-width: 0;
+  padding: var(--size-4-3);
+}
+
+.supernote-sync-progress-view[hidden] {
+  display: none;
+}
+
+.supernote-sync-progress-heading {
+  font-size: var(--font-ui-medium);
+}
+
+.supernote-sync-progress-summary,
+.supernote-sync-progress-file-status {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.supernote-sync-progress-summary {
+  overflow-wrap: anywhere;
+}
+
+.supernote-sync-progress-bar {
+  height: 8px;
+  width: 100%;
+}
+
+.supernote-sync-progress-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+}
+
+.supernote-sync-progress-files {
+  display: grid;
+  gap: var(--size-4-1);
+  max-height: 16rem;
+  min-height: 0;
+  overflow: auto;
+}
+
+.supernote-sync-progress-file {
+  align-items: baseline;
+  border-top: 1px solid var(--background-modifier-border);
+  display: grid;
+  gap: var(--size-4-2);
+  grid-template-columns: auto minmax(0, 1fr) minmax(6rem, auto);
+  padding-top: var(--size-4-1);
+}
+
+.supernote-sync-progress-file-icon {
+  color: var(--text-muted);
+  line-height: 0;
+}
+
+.supernote-sync-progress-file-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.supernote-sync-progress-file.is-error .supernote-sync-progress-file-icon,
+.supernote-sync-progress-file.is-error .supernote-sync-progress-file-status {
+  color: var(--color-orange);
+}
+
+.supernote-settings-sync-progress-host {
+  margin-block-end: var(--size-4-4);
+}
+
+.supernote-run-sync-progress {
+  margin-block: var(--size-4-2);
+}
+
+@media (max-width: 600px) {
+  .supernote-sync-progress-file {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .supernote-sync-progress-file-status {
+    grid-column: 2;
+  }
+}
+
 .supernote-run-empty {
   color: var(--text-muted);
   margin: 0;

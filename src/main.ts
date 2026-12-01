@@ -401,6 +401,13 @@ export default class SupernoteSyncPlugin extends Plugin {
     return this.data.settings;
   }
 
+  get syncActivity() {
+    return {
+      runs: this.runs,
+      openActivity: () => this.runConsole?.open(),
+    };
+  }
+
   get isLoggedIn(): boolean {
     return this.cloud.accessToken !== null;
   }
@@ -722,7 +729,10 @@ export default class SupernoteSyncPlugin extends Plugin {
     this.addCommand({
       id: "sync-mirrored-notebooks",
       name: "Sync from Cloud",
-      callback: () => void this.syncMirroredNotebooks(),
+      callback: () => {
+        this.runConsole?.open();
+        void this.syncMirroredNotebooks();
+      },
     });
     this.addCommand({
       id: "sync-mirrors-from-wifi",
@@ -1595,6 +1605,7 @@ export default class SupernoteSyncPlugin extends Plugin {
       }),
       {
         initialSource,
+        syncActivity: this.syncActivity,
         cloudAvailable: this.isLoggedIn,
         device: {
           savedAddress,
@@ -2087,6 +2098,7 @@ export default class SupernoteSyncPlugin extends Plugin {
     });
     let runAutomations = false;
     try {
+      activity.setSyncPhase("Listing Wi-Fi notebooks");
       activity.append("stdout", "Checking notebooks over Wi-Fi.\n");
       activity.append(
         "stdout",
@@ -2095,6 +2107,7 @@ export default class SupernoteSyncPlugin extends Plugin {
           : "Reuse of Cloud copies is disabled. Unverified tablet copies will be downloaded for comparison.\n",
       );
       const { files, warnings } = await loadFiles();
+      activity.setSyncFiles(files.map((file) => file.relativePath));
       if (files.length === 0) {
         if (warnings.length > 0) throw new Error(warnings.join("\n"));
         const empty = "No notebooks found in the selected Mirror folders.";
@@ -2130,24 +2143,35 @@ export default class SupernoteSyncPlugin extends Plugin {
         ...this.instanceState.wifiAcknowledgements,
       };
       let wifiStateChanged = false;
+      activity.setSyncPhase("Checking Wi-Fi notebooks");
       await transaction.run(async (manifest) => {
         for (const group of groups.values()) {
           if (group.length > 1) {
-            warnings.push(
+            const warning =
               "These notebook names map to the same vault path: " +
-                group.map((file) => file.relativePath).join(", "),
-            );
+              group.map((file) => file.relativePath).join(", ");
+            warnings.push(warning);
+            for (const file of group) {
+              activity.updateSyncFile(
+                file.relativePath,
+                "needs-attention",
+                warning,
+              );
+            }
             continue;
           }
           const file = group[0]!;
           const conflictId = wifiMirrorConflictId(source, file.relativePath);
           let downloadStarted = false;
+          activity.updateSyncFile(file.relativePath, "checking");
+          activity.append("stdout", `Checking ${file.relativePath}.\n`);
           try {
             const result = await service.mirrorDeviceNotebook(
               file,
               source,
               async () => {
                 downloadStarted = true;
+                activity.updateSyncFile(file.relativePath, "downloading");
                 activity.append(
                   "stdout",
                   `Downloading ${file.relativePath}.\n`,
@@ -2198,28 +2222,52 @@ export default class SupernoteSyncPlugin extends Plugin {
             switch (result.status) {
               case "mirrored":
                 downloaded += 1;
+                activity.updateSyncFile(file.relativePath, "downloaded");
                 activity.append("stdout", `Saved ${result.vaultPath}.\n`);
                 openedPath = result.vaultPath;
                 break;
               case "skipped":
                 if (result.reusedCloudCopy) {
                   reusedCloudCopies += 1;
+                  activity.updateSyncFile(file.relativePath, "reused-cloud");
                   activity.append(
                     "stdout",
                     `Reused the Cloud copy of ${result.vaultPath}.\n`,
                   );
                 } else {
                   unchanged += 1;
+                  activity.updateSyncFile(
+                    file.relativePath,
+                    "unchanged",
+                    result.wifiAcknowledged
+                      ? "Kept the versions you previously reviewed."
+                      : undefined,
+                  );
+                  activity.append(
+                    "stdout",
+                    `Unchanged ${file.relativePath}.\n`,
+                  );
                 }
                 openedPath = result.vaultPath;
                 break;
               case "protected":
+                activity.updateSyncFile(
+                  file.relativePath,
+                  "needs-attention",
+                  "Kept the existing vault copy. Open Activity to review the versions.",
+                );
                 warnings.push(
                   "Kept the existing vault copy of " + result.vaultPath,
                 );
                 if (openNotebook) openedPath = result.vaultPath;
                 break;
               case "source-conflict":
+                activity.updateSyncFile(
+                  file.relativePath,
+                  "needs-attention",
+                  result.wifiConflictReason ??
+                    "Versions or paths disagree. Open Activity to review this notebook.",
+                );
                 warnings.push(
                   result.wifiConflictReason
                     ? `${result.vaultPath}: ${result.wifiConflictReason}`
@@ -2230,6 +2278,11 @@ export default class SupernoteSyncPlugin extends Plugin {
           } catch (error) {
             const warning = file.relativePath + " — " + errorMessage(error);
             warnings.push(warning);
+            activity.updateSyncFile(
+              file.relativePath,
+              "failed",
+              errorMessage(error),
+            );
             if (downloadStarted) {
               const parent = file.relativePath.slice(
                 0,
@@ -2238,6 +2291,9 @@ export default class SupernoteSyncPlugin extends Plugin {
               try {
                 await client.listDirectory(parent);
               } catch {
+                activity.setSyncPhase(
+                  "Connection lost. Leave Browse & Access open, then sync again.",
+                );
                 warnings.push(
                   "The Supernote connection is unavailable. Stopped Wi-Fi downloads and kept the remaining vault files. Leave Browse & Access open, then sync again.",
                 );
@@ -2285,6 +2341,7 @@ export default class SupernoteSyncPlugin extends Plugin {
         new Notice("Supernote Wi-Fi: " + summary + details, 8_000);
       }
     } catch (error) {
+      activity.setSyncPhase(errorMessage(error));
       activity.append("stderr", errorMessage(error) + "\n");
       activity.finish("failed");
       throw error;
@@ -2329,6 +2386,7 @@ export default class SupernoteSyncPlugin extends Plugin {
       engine: "cloud",
       model: "mirror",
     });
+    activity.setSyncPhase("Listing Cloud notebooks");
     activity.append("stdout", "Checking Supernote Cloud for changes.\n");
     try {
       const manifestService = this.createSyncService();
@@ -2375,6 +2433,7 @@ export default class SupernoteSyncPlugin extends Plugin {
         };
 
         for (const folder of this.data.mirroredFolders) {
+          activity.setSyncPhase(`Listing ${folder.remotePath}`);
           try {
             const directoryId = await resolveCloudMirrorFolder(
               folder.directoryId,
@@ -2400,6 +2459,10 @@ export default class SupernoteSyncPlugin extends Plugin {
             if (error instanceof SupernoteAuthExpiredError) throw error;
             mirrorSnapshotComplete = false;
             failed.push(`${folder.remotePath}: ${errorMessage(error)}`);
+            activity.append(
+              "stderr",
+              `${folder.remotePath}: ${errorMessage(error)}\n`,
+            );
           }
         }
 
@@ -2411,6 +2474,10 @@ export default class SupernoteSyncPlugin extends Plugin {
           ),
         };
         activity.setLabel("Updating Mirror");
+        activity.setSyncFiles(
+          [...filesToSync.values()].map((input) => input.remotePath),
+        );
+        activity.setSyncPhase("Checking Cloud notebooks");
         if (mirrorSnapshotComplete) {
           for (const directory of directoriesToMirror.values()) {
             const remotePath = normalizeOptionalRelativePath(
@@ -2468,14 +2535,40 @@ export default class SupernoteSyncPlugin extends Plugin {
         );
         service.planMirrorPaths(filesToSync.values(), manifest);
         for (const input of filesToSync.values()) {
+          activity.updateSyncFile(input.remotePath, "checking");
+          activity.append("stdout", `Checking ${input.remotePath}.\n`);
           try {
-            const result = await service.mirrorFile(input, manifest);
+            const result = await service.mirrorFile(
+              input,
+              manifest,
+              false,
+              (stage) => {
+                activity.updateSyncFile(input.remotePath, stage);
+                if (stage === "downloading") {
+                  activity.append(
+                    "stdout",
+                    `Downloading ${input.remotePath}.\n`,
+                  );
+                }
+              },
+            );
             if (result.status === "mirrored") {
               synced += 1;
+              activity.updateSyncFile(input.remotePath, "downloaded");
               activity.append("stdout", `Downloaded ${input.remotePath}.\n`);
             } else if (result.status === "protected") {
+              activity.updateSyncFile(
+                input.remotePath,
+                "needs-attention",
+                "Kept local edits in the vault copy.",
+              );
               protectedFiles.push(input.remotePath);
             } else if (result.status === "source-conflict") {
+              activity.updateSyncFile(
+                input.remotePath,
+                "needs-attention",
+                "Kept the device copy. Review the Cloud copy in Browse files.",
+              );
               failed.push(
                 "Kept the device copy of " +
                   input.remotePath +
@@ -2483,8 +2576,15 @@ export default class SupernoteSyncPlugin extends Plugin {
               );
             } else {
               skipped += 1;
+              activity.updateSyncFile(input.remotePath, "unchanged");
+              activity.append("stdout", `Unchanged ${input.remotePath}.\n`);
             }
           } catch (error) {
+            activity.updateSyncFile(
+              input.remotePath,
+              "failed",
+              errorMessage(error),
+            );
             if (error instanceof SupernoteAuthExpiredError) {
               throw error;
             }
@@ -2557,6 +2657,7 @@ export default class SupernoteSyncPlugin extends Plugin {
         };
         if (this.data.sendToSupernoteEnabled) {
           activity.setLabel("Reconciling Pair");
+          activity.setSyncPhase("Reconciling the Paired folder");
           const directoryId = await this.resolvePairDirectoryId();
           const baselineKey = this.pairBaselineKey(directoryId);
           const baseline =
@@ -2688,6 +2789,7 @@ export default class SupernoteSyncPlugin extends Plugin {
       return true;
     } catch (error) {
       diagnosticFailureCategory = performanceFailureCategory(error);
+      activity.setSyncPhase(errorMessage(error));
       activity.append("stderr", `${errorMessage(error)}\n`);
       activity.finish("failed");
       this.data.lastSyncOutcome = "failed";
@@ -2735,12 +2837,30 @@ export default class SupernoteSyncPlugin extends Plugin {
       engine: "cloud",
       model: "download",
     });
-    activity.append("stdout", `Downloading ${remotePath}.\n`);
+    activity.setSyncFiles([remotePath]);
+    activity.setSyncPhase("Checking Cloud notebook");
+    activity.append("stdout", `Checking ${remotePath}.\n`);
+    const onProgress = (stage: "checking" | "downloading") => {
+      activity.updateSyncFile(remotePath, stage);
+      if (stage === "downloading") {
+        activity.append("stdout", `Downloading ${remotePath}.\n`);
+      }
+    };
     this.syncInProgress = true;
     try {
       const service = this.createSyncService();
-      let result = await service.mirrorFile({ file, remotePath });
+      let result = await service.mirrorFile(
+        { file, remotePath },
+        undefined,
+        false,
+        onProgress,
+      );
       if (result.status === "source-conflict") {
+        activity.updateSyncFile(
+          remotePath,
+          "needs-attention",
+          "Choose which notebook version to keep.",
+        );
         if (!(await confirmCloudVersion(this.app, result.vaultPath))) {
           activity.append("stdout", "Kept the device copy.\n");
           activity.finish("cancelled");
@@ -2750,6 +2870,7 @@ export default class SupernoteSyncPlugin extends Plugin {
           { file, remotePath },
           undefined,
           true,
+          onProgress,
         );
         if (result.status === "source-conflict") {
           throw new Error(
@@ -2757,6 +2878,17 @@ export default class SupernoteSyncPlugin extends Plugin {
           );
         }
       }
+      activity.updateSyncFile(
+        remotePath,
+        result.status === "mirrored"
+          ? "downloaded"
+          : result.status === "protected"
+            ? "needs-attention"
+            : "unchanged",
+        result.status === "protected"
+          ? "Kept local edits in the vault copy."
+          : undefined,
+      );
       this.data.lastSyncAt = new Date().toISOString();
       this.data.lastSyncOutcome = "succeeded";
       this.data.verifiedMirrorFolder = normalizeOptionalRelativePath(
@@ -2781,6 +2913,8 @@ export default class SupernoteSyncPlugin extends Plugin {
       activity.append("stdout", `Available at ${result.vaultPath}.\n`);
       activity.finish("succeeded");
     } catch (error) {
+      activity.updateSyncFile(remotePath, "failed", errorMessage(error));
+      activity.setSyncPhase(errorMessage(error));
       activity.append("stderr", `${errorMessage(error)}\n`);
       activity.finish("failed");
       this.data.lastSyncOutcome = "failed";
@@ -2988,6 +3122,9 @@ export default class SupernoteSyncPlugin extends Plugin {
       engine: "device",
       model: "Browse & Access",
     });
+    activity.setSyncFiles([conflict.file.relativePath]);
+    activity.setSyncPhase("Reviewing notebook versions");
+    activity.updateSyncFile(conflict.file.relativePath, "checking");
     try {
       const service = this.createSyncService();
       const manifest = await loadManifest(
@@ -2999,6 +3136,11 @@ export default class SupernoteSyncPlugin extends Plugin {
         resolution,
         manifest,
         async () => {
+          activity.updateSyncFile(conflict.file.relativePath, "downloading");
+          activity.append(
+            "stdout",
+            `Downloading ${conflict.file.relativePath}.\n`,
+          );
           const client = new SupernoteDeviceClient({
             baseUrl: conflict.address,
           });
@@ -3044,6 +3186,15 @@ export default class SupernoteSyncPlugin extends Plugin {
         delete wifiAcknowledgements[conflictId];
       }
       this.saveWifiConflictState(wifiConflicts, wifiAcknowledgements);
+      activity.updateSyncFile(
+        conflict.file.relativePath,
+        resolution === "use-device" || result.copyPath
+          ? "downloaded"
+          : "unchanged",
+        result.copyPath
+          ? `Saved a separate copy at ${result.copyPath}.`
+          : "Applied your version choice.",
+      );
       if (result.copyPath) {
         activity.append(
           "stdout",
@@ -3059,6 +3210,12 @@ export default class SupernoteSyncPlugin extends Plugin {
       }
       activity.finish("succeeded");
     } catch (error) {
+      activity.updateSyncFile(
+        conflict.file.relativePath,
+        "failed",
+        errorMessage(error),
+      );
+      activity.setSyncPhase(errorMessage(error));
       activity.append("stderr", errorMessage(error) + "\n");
       activity.finish("failed");
       throw error;

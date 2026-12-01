@@ -21,6 +21,28 @@ export type RunStatus =
   | "cancelled";
 export type RunStream = "stdout" | "stderr";
 
+export type SyncFileStatus =
+  | "pending"
+  | "checking"
+  | "downloading"
+  | "downloaded"
+  | "unchanged"
+  | "reused-cloud"
+  | "needs-attention"
+  | "failed"
+  | "not-checked";
+
+export interface SyncFileProgress {
+  path: string;
+  status: SyncFileStatus;
+  detail?: string;
+}
+
+export interface SyncRunProgress {
+  phase: string;
+  files: readonly SyncFileProgress[];
+}
+
 export interface RunRecord {
   id: string;
   kind: RunKind;
@@ -35,6 +57,7 @@ export interface RunRecord {
   logCursor: number;
   batchPath?: string;
   cancellable: boolean;
+  syncProgress?: SyncRunProgress;
 }
 
 export interface RunIndicator {
@@ -105,6 +128,18 @@ export class RunHandle {
 
   setLabel(label: string): void {
     this.registry.setLabel(this.id, label);
+  }
+
+  setSyncFiles(paths: readonly string[]): void {
+    this.registry.setSyncFiles(this.id, paths);
+  }
+
+  setSyncPhase(phase: string): void {
+    this.registry.setSyncPhase(this.id, phase);
+  }
+
+  updateSyncFile(path: string, status: SyncFileStatus, detail?: string): void {
+    this.registry.updateSyncFile(this.id, path, status, detail);
   }
 
   processObserver(): DesktopProcessObserver {
@@ -330,6 +365,51 @@ export class RunRegistry {
     this.emitIndicatorIfChanged();
   }
 
+  setSyncFiles(id: string, paths: readonly string[]): void {
+    const run = this.activeRun(id);
+    if (!run) return;
+    const previousPhase = run.syncProgress?.phase ?? "";
+    const seen = new Set<string>();
+    const files = paths
+      .filter((path) => {
+        if (seen.has(path)) return false;
+        seen.add(path);
+        return true;
+      })
+      .map((path) => ({ path, status: "pending" as const }));
+    run.syncProgress = { phase: previousPhase, files };
+    this.emit({ type: "metadata", runId: id });
+  }
+
+  setSyncPhase(id: string, phase: string): void {
+    const run = this.activeRun(id);
+    if (!run) return;
+    run.syncProgress = { phase, files: run.syncProgress?.files ?? [] };
+    this.emit({ type: "metadata", runId: id });
+  }
+
+  updateSyncFile(
+    id: string,
+    path: string,
+    status: SyncFileStatus,
+    detail?: string,
+  ): void {
+    const run = this.activeRun(id);
+    if (!run) return;
+    const progress = run.syncProgress ?? { phase: "", files: [] };
+    const files = [...progress.files];
+    const index = files.findIndex((file) => file.path === path);
+    const next: SyncFileProgress = {
+      path,
+      status,
+      ...(detail !== undefined ? { detail } : {}),
+    };
+    if (index === -1) files.push(next);
+    else files[index] = next;
+    run.syncProgress = { phase: progress.phase, files };
+    this.emit({ type: "metadata", runId: id });
+  }
+
   finish(
     id: string,
     status: Exclude<RunStatus, "running">,
@@ -338,6 +418,27 @@ export class RunRegistry {
     const run = this.runs.get(id);
     if (!run || run.status !== "running") {
       return;
+    }
+    if (run.syncProgress) {
+      run.syncProgress = {
+        ...run.syncProgress,
+        files: run.syncProgress.files.map((file) => {
+          if (file.status === "pending") {
+            return { path: file.path, status: "not-checked" };
+          }
+          if (file.status === "checking" || file.status === "downloading") {
+            const failed = status === "failed" || status === "timed-out";
+            return {
+              path: file.path,
+              status: failed ? "failed" : "not-checked",
+              detail: failed
+                ? "Interrupted when the sync run ended."
+                : "Not completed before the sync run ended.",
+            };
+          }
+          return file;
+        }),
+      };
     }
     let appended = false;
     for (const stream of ["stdout", "stderr"] as const) {
@@ -386,9 +487,22 @@ export class RunRegistry {
     const { cancel: _cancel, log, pending: _pending, ...record } = run;
     return {
       ...record,
+      ...(record.syncProgress
+        ? {
+            syncProgress: {
+              phase: record.syncProgress.phase,
+              files: record.syncProgress.files.map((file) => ({ ...file })),
+            },
+          }
+        : {}),
       logBytes: log.byteLength,
       logCursor: log.cursor,
     };
+  }
+
+  private activeRun(id: string): MutableRun | undefined {
+    const run = this.runs.get(id);
+    return run?.status === "running" ? run : undefined;
   }
 
   private evictCompleted(): void {

@@ -41,6 +41,15 @@ When the copies match, normal Cloud updates resume. To accept a different Cloud
 revision, choose **Review cloud copy** in the Cloud source. Use the fork on
 every Obsidian installation that runs Cloud sync against the same Mirror.
 
+Cloud and Wi-Fi sync show file-by-file progress from Settings and the file
+browser, with the same run available in Activity. Each file moves through
+**Checking** and, when bytes are actually transferred, **Downloading**. A
+verified Cloud copy retained because the Wi-Fi copy differs is reported as
+**Reused Cloud copy**, rather than as downloaded. Results remain in Activity
+after a run ends; partial or interrupted runs are identified, and files not
+reached because an inventory is incomplete are reported as not checked. Use
+Activity to review the results, open the activity, or copy its log.
+
 ### Wi-Fi notebook conflicts
 
 When a Wi-Fi notebook and its mirrored vault file have both changed, the
@@ -225,6 +234,9 @@ Cloud folder in both directions:
 
 - Follow sync, upload, transcription, and Automation work from the Supernote
   activity view.
+- Review per-file Cloud and Wi-Fi sync progress and retained-copy results there;
+  partial, interrupted, and not-checked outcomes remain available after the run.
+- Open a sync activity or copy its log from the retained results.
 - Review actionable Wi-Fi notebook conflicts there and choose which copy to
   keep; these actions only change vault files and never write to the device.
 - Inspect live stdout/stderr for desktop runs, copy logs, and cancel supported

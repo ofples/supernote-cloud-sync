@@ -42,6 +42,8 @@ export interface FileMirror {
   remotePath: string;
 }
 
+export type MirrorProgress = (stage: "checking" | "downloading") => void;
+
 export interface MirrorResult {
   status: "mirrored" | "skipped" | "protected" | "source-conflict";
   vaultPath: string;
@@ -252,7 +254,9 @@ export class SyncService {
     input: FileMirror,
     callerManifest?: SyncManifest,
     useCloudVersion = false,
+    onProgress?: MirrorProgress,
   ): Promise<MirrorResult> {
+    onProgress?.("checking");
     const manifest =
       callerManifest ?? (await loadManifest(this.vault, this.manifestPath));
     const remotePath = `/${normalizeRemotePath(input.remotePath)}`;
@@ -372,6 +376,7 @@ export class SyncService {
 
     let bytes: Uint8Array;
     try {
+      onProgress?.("downloading");
       bytes = await this.cloud.download(descriptor.url);
     } catch (error) {
       throw this.downloadError(input.file, error);

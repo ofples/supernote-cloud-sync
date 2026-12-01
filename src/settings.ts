@@ -11,6 +11,7 @@ import {
 } from "./ui/settings-flow-modal";
 import { setupFlowView } from "./ui/setup-flow";
 import { transcriptionEditorView } from "./ui/transcription-editor";
+import { SyncProgressView } from "./run/sync-progress-view";
 
 const actionLabel = (action: WatchHookDefinition["action"]): string =>
   action === "claude"
@@ -29,6 +30,7 @@ const syncOutcomeLabel = (
       : "Never run";
 
 export class SupernoteSyncSettingTab extends PluginSettingTab {
+  private syncProgressView: SyncProgressView | null = null;
   constructor(
     app: App,
     private readonly syncPlugin: SupernoteSyncPlugin,
@@ -134,6 +136,14 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
           .onClick(() => this.syncPlugin.openWifiMirror(() => this.display()));
         if (wifiReason) button.setTooltip(wifiReason);
       });
+    const progressHost = container.createDiv({
+      cls: "supernote-settings-sync-progress-host",
+    });
+    this.syncProgressView = new SyncProgressView(
+      progressHost,
+      this.syncPlugin.syncActivity.runs,
+      this.syncPlugin.syncActivity.openActivity,
+    );
     new Setting(container)
       .setName("Reuse existing Cloud copies on Wi-Fi")
       .setDesc(
@@ -244,10 +254,18 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
 
   display(): void {
     const { containerEl } = this;
+    this.syncProgressView?.dispose();
+    this.syncProgressView = null;
     containerEl.empty();
     this.renderSetup(containerEl);
     this.renderSync(containerEl);
     this.renderAutomations(containerEl);
     this.renderTranscription(containerEl);
+  }
+
+  hide(): void {
+    this.syncProgressView?.dispose();
+    this.syncProgressView = null;
+    super.hide();
   }
 }

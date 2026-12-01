@@ -11,6 +11,10 @@ import type { SupernoteCloudClient } from "../cloud/client";
 import type { CloudFile, CloudItem } from "../cloud/types";
 import { cloudBrowserFilePresentation } from "./cloud-browser-presentation";
 import type { CloudBrowserSyncStatus } from "./cloud-browser-status";
+import {
+  SyncProgressView,
+  type SyncActivityPort,
+} from "../run/sync-progress-view";
 
 export type OpenCloudFile = (
   file: CloudFile,
@@ -80,6 +84,7 @@ interface Location {
 }
 
 interface FolderPickerModalOptions {
+  syncActivity?: SyncActivityPort;
   device?: DeviceBrowserOptions;
   initialSource?: "cloud" | "device";
   cloudAvailable?: boolean;
@@ -186,6 +191,7 @@ export class FolderPickerModal extends Modal {
   private closed = false;
   private listEl!: HTMLElement;
   private progressEl!: HTMLElement;
+  private syncProgressView: SyncProgressView | null = null;
   private operationInProgress = false;
   private renderGeneration = 0;
   private source: "cloud" | "device" = "cloud";
@@ -246,6 +252,17 @@ export class FolderPickerModal extends Modal {
       attr: { "aria-live": "polite" },
     });
     this.progressEl.hidden = true;
+    if (this.options.syncActivity) {
+      const syncHost = this.contentEl.createDiv({
+        cls: "supernote-sync-browser-activity",
+      });
+      this.syncProgressView = new SyncProgressView(
+        syncHost,
+        this.options.syncActivity.runs,
+        this.options.syncActivity.openActivity,
+        { source: this.source },
+      );
+    }
     this.listEl = this.contentEl.createDiv({
       cls: "supernote-sync-browser-list",
       attr: { "aria-live": "polite" },
@@ -259,6 +276,8 @@ export class FolderPickerModal extends Modal {
     this.deviceAbort?.abort();
     this.deviceAbort = undefined;
     this.renderGeneration += 1;
+    this.syncProgressView?.dispose();
+    this.syncProgressView = null;
     this.contentEl.empty();
   }
 
@@ -364,6 +383,7 @@ export class FolderPickerModal extends Modal {
     this.deviceAbort?.abort();
     this.deviceAbort = undefined;
     this.source = source;
+    this.syncProgressView?.setSource(source);
     this.operationErrors.clear();
     this.locations[0] = {
       id: "0",

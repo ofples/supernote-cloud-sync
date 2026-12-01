@@ -4,6 +4,11 @@ All notable changes to Supernote Cloud Sync are documented here.
 
 The project uses Semantic Versioning.
 
+## 1.0.5-wifi.8
+
+- Show shared, retained per-file progress for Cloud and Wi-Fi mirror runs,
+  including checking, downloading, kept Cloud copies, and incomplete outcomes.
+
 ## 1.0.5-wifi.7
 
 - Reuse locally checksum-verified Cloud copies during Wi-Fi sync after the

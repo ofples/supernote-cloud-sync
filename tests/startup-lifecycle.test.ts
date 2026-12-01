@@ -65,7 +65,7 @@ describe("plugin startup lifecycle", () => {
     );
 
     expect(sync).toContain("SyncManifestTransaction.open(");
-    expect(sync).toContain("service.mirrorFile(input, manifest)");
+    expect(sync).toMatch(/service\.mirrorFile\(\s*input,\s*manifest\s*[,)]/);
     expect(sync).toContain(
       "this.createPairSyncService(directoryId).reconcile(",
     );

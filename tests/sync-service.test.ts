@@ -368,6 +368,43 @@ describe("SyncService mirror", () => {
     });
   });
 
+  it("reports checking without a downloading stage for an unchanged Cloud copy", async () => {
+    const vault = new MemoryVault();
+    const { cloud, service } = createService(vault);
+    const manifest = emptyManifest();
+    const input = { file, remotePath: "/Note/Journal/2026/7 July 2026.note" };
+    await service.mirrorFile(input, manifest);
+    const progress: string[] = [];
+
+    await expect(
+      service.mirrorFile(input, manifest, false, (stage) =>
+        progress.push(stage),
+      ),
+    ).resolves.toMatchObject({ status: "skipped" });
+
+    expect(progress).toEqual(["checking"]);
+    expect(cloud.download).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports checking then downloading immediately before the Cloud transfer", async () => {
+    const vault = new MemoryVault();
+    const { cloud, service } = createService(vault);
+    const events: string[] = [];
+    cloud.download.mockImplementationOnce(async () => {
+      events.push("download");
+      return new Uint8Array([9]);
+    });
+
+    await service.mirrorFile(
+      { file, remotePath: "/Note/Journal/2026/7 July 2026.note" },
+      emptyManifest(),
+      false,
+      (stage) => events.push(stage),
+    );
+
+    expect(events).toEqual(["checking", "downloading", "download"]);
+  });
+
   it("arbitrates Cloud and Wi-Fi revisions until they converge", async () => {
     const vault = new MemoryVault();
     const { cloud, service } = createService(vault);
@@ -401,10 +438,16 @@ describe("SyncService mirror", () => {
       status: "protected",
       vaultPath: cloudEntry.vaultPath,
     });
-    await expect(service.mirrorFile(input, manifest)).resolves.toMatchObject({
+    const progress: string[] = [];
+    await expect(
+      service.mirrorFile(input, manifest, false, (stage) =>
+        progress.push(stage),
+      ),
+    ).resolves.toMatchObject({
       status: "source-conflict",
       vaultPath: cloudEntry.vaultPath,
     });
+    expect(progress).toEqual(["checking"]);
     expect(cloud.download).toHaveBeenCalledTimes(1);
 
     cloud.getDownloadDescriptor.mockResolvedValueOnce({
@@ -442,6 +485,33 @@ describe("SyncService mirror", () => {
       ),
     ).resolves.toMatchObject({ status: "source-conflict" });
     expect(vault.binary.get(cloudEntry.vaultPath)).toEqual(updatedCloudBytes);
+  });
+
+  it("keeps the existing Cloud copy when a replacement transfer fails", async () => {
+    const vault = new MemoryVault();
+    const { cloud, service } = createService(vault);
+    const manifest = emptyManifest();
+    const input = { file, remotePath: "/Note/Journal/2026/7 July 2026.note" };
+    await service.mirrorFile(input, manifest);
+    const original = vault.binary.get(manifest.files[file.id]!.vaultPath);
+    const replacement = new Uint8Array([5, 6]);
+    cloud.getDownloadDescriptor.mockResolvedValueOnce({
+      url: "https://download.example/replacement.note",
+      md5: bytesMd5(replacement),
+    });
+    cloud.download.mockRejectedValueOnce(new Error("network interrupted"));
+    const progress: string[] = [];
+
+    await expect(
+      service.mirrorFile(input, manifest, false, (stage) =>
+        progress.push(stage),
+      ),
+    ).rejects.toThrow("network interrupted");
+
+    expect(progress).toEqual(["checking", "downloading"]);
+    expect(vault.binary.get(manifest.files[file.id]!.vaultPath)).toEqual(
+      original,
+    );
   });
 
   it("adopts a device-first note at the same path and retains export and watch metadata", async () => {

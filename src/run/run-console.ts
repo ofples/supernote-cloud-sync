@@ -7,6 +7,7 @@ import {
   RunRegistry,
 } from "./run-registry";
 import { RunLogPaintScheduler } from "./run-log-paint-scheduler";
+import { SyncProgressView } from "./sync-progress-view";
 import type {
   PairConflict,
   PairConflictResolution,
@@ -45,6 +46,7 @@ interface RunElements {
   stickToBottom: boolean;
   timing: HTMLElement;
   title: HTMLElement;
+  syncProgressView?: SyncProgressView;
 }
 
 export interface PairConflictController {
@@ -99,6 +101,10 @@ class RunListView {
     if (this.durationTimer !== null) {
       window.clearTimeout(this.durationTimer);
     }
+    for (const elements of this.elements.values()) {
+      elements.syncProgressView?.dispose();
+    }
+    this.elements.clear();
   }
 
   private handleSignal(signal: RunRegistrySignal): void {
@@ -209,6 +215,20 @@ class RunListView {
     batch.createSpan({ text: "Retained batch: " });
     const batchCode = batch.createEl("code");
 
+    let syncProgressView: SyncProgressView | undefined;
+    if (
+      run.kind === "sync" &&
+      (run.engine === "cloud" || run.engine === "device")
+    ) {
+      const syncHost = details.createDiv({
+        cls: "supernote-run-sync-progress",
+      });
+      syncProgressView = new SyncProgressView(syncHost, this.runs, undefined, {
+        source: run.engine,
+        runId: run.id,
+      });
+    }
+
     const log = details.createEl("pre", {
       cls: "supernote-run-log",
       text: "Waiting for output…",
@@ -228,6 +248,7 @@ class RunListView {
       stickToBottom: true,
       timing: duration,
       title,
+      ...(syncProgressView ? { syncProgressView } : {}),
     };
     log.addEventListener(
       "scroll",
@@ -436,6 +457,7 @@ class RunListView {
       if (retainedIds.has(runId)) {
         continue;
       }
+      elements.syncProgressView?.dispose();
       elements.details.remove();
       this.elements.delete(runId);
     }
