@@ -4,6 +4,13 @@ All notable changes to Supernote Cloud Sync are documented here.
 
 The project uses Semantic Versioning.
 
+## 1.0.5-wifi.9
+
+- Resolve Cloud notebook conflicts inline in Activity, alongside Wi-Fi choices,
+  with per-file and bulk actions for the visible run.
+- Keep conflict rows and their resolution outcomes in a stable, scrollable
+  progress view, and show concise errors when a resolution fails.
+
 ## 1.0.5-wifi.8
 
 - Show shared, retained per-file progress for Cloud and Wi-Fi mirror runs,

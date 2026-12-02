@@ -8,6 +8,7 @@ import type {
   NotebookSessionProvider,
 } from "../src/note/notebook-service";
 import { emptyManifest, type SyncManifestFile } from "../src/sync/manifest";
+import type { CloudMirrorConflict } from "../src/sync/cloud-mirror-conflict";
 import type { WifiMirrorConflict } from "../src/sync/wifi-mirror-conflict";
 import {
   allocateMirrorPaths,
@@ -144,6 +145,28 @@ const createService = (
       now,
     }),
   };
+};
+
+const prepareCloudConflict = async (
+  vault: MemoryVault,
+  service: SyncService,
+  manifest: ReturnType<typeof emptyManifest>,
+  localBytes = new Uint8Array([1, 2]),
+) => {
+  const remotePath = "/Note/Journal/2026/7 July 2026.note";
+  const conflictFile = { ...file, md5: descriptor.md5 };
+  await service.mirrorFile({ file: conflictFile, remotePath }, manifest);
+  const entry = manifest.files[conflictFile.id]!;
+  await vault.writeBinary(entry.vaultPath, localBytes);
+  const conflict: CloudMirrorConflict = {
+    id: file.id,
+    file: conflictFile,
+    remotePath,
+    vaultPath: entry.vaultPath,
+    localMd5: bytesMd5(localBytes),
+    cloudMd5: descriptor.md5,
+  };
+  return { conflict, entry, localBytes };
 };
 
 describe("SyncService mirror", () => {
@@ -1594,6 +1617,10 @@ describe("SyncService mirror", () => {
     ).resolves.toEqual({
       status: "protected",
       vaultPath: "supernote/Document/file.txt",
+      cloudVersions: {
+        localMd5: bytesMd5(edited),
+        cloudMd5: "listing-md5",
+      },
     });
 
     expect(cloud.getDownloadDescriptor).not.toHaveBeenCalled();
@@ -1630,5 +1657,223 @@ describe("SyncService mirror", () => {
         remotePath: "/Document/large.pdf",
       }),
     ).rejects.toThrow("Download failed for large.pdf (125.0 MB): HTTP 413");
+  });
+
+  it("acknowledges keep-vault and skips only while both reviewed revisions match", async () => {
+    const vault = new MemoryVault();
+    const { cloud, service } = createService(vault);
+    const manifest = emptyManifest();
+    const { conflict, localBytes } = await prepareCloudConflict(
+      vault,
+      service,
+      manifest,
+    );
+    cloud.download.mockClear();
+    const resolved = await service.resolveCloudMirrorConflict(
+      conflict,
+      "keep-vault",
+      manifest,
+      vi.fn(),
+    );
+    expect(resolved.acknowledgement).toEqual({
+      vaultPath: conflict.vaultPath,
+      localMd5: conflict.localMd5,
+      cloudMd5: conflict.cloudMd5,
+    });
+    expect(cloud.download).not.toHaveBeenCalled();
+    await expect(
+      service.mirrorFile(
+        { file: conflict.file, remotePath: conflict.remotePath },
+        manifest,
+        false,
+        undefined,
+        resolved.acknowledgement,
+      ),
+    ).resolves.toMatchObject({ status: "skipped", cloudAcknowledged: true });
+
+    cloud.getDownloadDescriptor.mockClear();
+    await expect(
+      service.mirrorFile(
+        {
+          file: { ...conflict.file, md5: "" },
+          remotePath: conflict.remotePath,
+        },
+        manifest,
+        false,
+        undefined,
+        resolved.acknowledgement,
+      ),
+    ).resolves.toMatchObject({ status: "skipped", cloudAcknowledged: true });
+    expect(cloud.getDownloadDescriptor).toHaveBeenCalledOnce();
+    expect(cloud.download).not.toHaveBeenCalled();
+
+    const changedRemote = {
+      ...conflict.file,
+      md5: bytesMd5(new Uint8Array([5, 6])),
+    };
+    await expect(
+      service.mirrorFile(
+        { file: changedRemote, remotePath: conflict.remotePath },
+        manifest,
+        false,
+        undefined,
+        resolved.acknowledgement,
+      ),
+    ).resolves.toMatchObject({ status: "protected" });
+    expect(vault.binary.get(conflict.vaultPath)).toEqual(localBytes);
+
+    await vault.writeBinary(conflict.vaultPath, new Uint8Array([7, 8]));
+    await expect(
+      service.mirrorFile(
+        { file, remotePath: conflict.remotePath },
+        manifest,
+        false,
+        undefined,
+        resolved.acknowledgement,
+      ),
+    ).resolves.toMatchObject({ status: "protected" });
+    expect(vault.binary.get(conflict.vaultPath)).toEqual(
+      new Uint8Array([7, 8]),
+    );
+  });
+
+  it("uses the reviewed Cloud copy, clears awaitingCloud, and preserves local workflow metadata", async () => {
+    const vault = new MemoryVault();
+    const cloudBytes = new Uint8Array([9]);
+    const { cloud, service } = createService(vault);
+    cloud.download.mockResolvedValue(cloudBytes);
+    const manifest = emptyManifest();
+    const { conflict, entry } = await prepareCloudConflict(
+      vault,
+      service,
+      manifest,
+    );
+    cloud.download.mockClear();
+    entry.awaitingCloud = true;
+    entry.lastExport = { destination: "Journal", format: "markdown-images" };
+    entry.watchHooks = {
+      journal: { noteMd5: "watch-hash", pageMd5s: { "1": "page-hash" } },
+    };
+    entry.deviceRevision = {
+      md5: "device-md5",
+      source: "192.168.1.20:8089",
+      size: 2,
+    };
+    const resolved = await service.resolveCloudMirrorConflict(
+      conflict,
+      "use-cloud",
+      manifest,
+      vi.fn(),
+    );
+
+    expect(resolved.acknowledgement).toBeUndefined();
+    expect(vault.binary.get(conflict.vaultPath)).toEqual(cloudBytes);
+    expect(cloud.download).toHaveBeenCalledOnce();
+    expect(manifest.files[file.id]).toMatchObject({
+      md5: descriptor.md5,
+      lastExport: { destination: "Journal", format: "markdown-images" },
+      watchHooks: {
+        journal: { noteMd5: "watch-hash", pageMd5s: { "1": "page-hash" } },
+      },
+      deviceRevision: {
+        md5: "device-md5",
+        source: "192.168.1.20:8089",
+        size: 2,
+      },
+    });
+    expect(manifest.files[file.id]).not.toHaveProperty("awaitingCloud");
+  });
+
+  it("keeps both Cloud and vault copies with collision-safe, idempotent retry", async () => {
+    const vault = new MemoryVault();
+    const cloudBytes = new Uint8Array([9]);
+    const { cloud, service } = createService(vault);
+    cloud.download.mockResolvedValue(cloudBytes);
+    const manifest = emptyManifest();
+    const { conflict, localBytes } = await prepareCloudConflict(
+      vault,
+      service,
+      manifest,
+    );
+    const sibling = conflict.vaultPath.replace(/\.note$/, " (Cloud).note");
+    await vault.writeBinary(sibling, new Uint8Array([4, 4]));
+    const createCopy = vi.fn(async (path: string, bytes: Uint8Array) => {
+      await vault.writeBinary(path, bytes);
+    });
+    const first = await service.resolveCloudMirrorConflict(
+      conflict,
+      "keep-both",
+      manifest,
+      createCopy,
+    );
+    const retry = await service.resolveCloudMirrorConflict(
+      conflict,
+      "keep-both",
+      manifest,
+      createCopy,
+    );
+
+    expect(first.copyPath).toBe(
+      conflict.vaultPath.replace(/\.note$/, " (Cloud 2).note"),
+    );
+    expect(retry.copyPath).toBe(first.copyPath);
+    expect(createCopy).toHaveBeenCalledOnce();
+    expect(vault.binary.get(conflict.vaultPath)).toEqual(localBytes);
+    expect(vault.binary.get(first.copyPath!)).toEqual(cloudBytes);
+    expect(first.acknowledgement).toEqual(retry.acknowledgement);
+  });
+
+  it("rejects stale local or Cloud revisions and corrupt download checksums before writing", async () => {
+    const vault = new MemoryVault();
+    const { cloud, service } = createService(vault);
+    const manifest = emptyManifest();
+    const { conflict } = await prepareCloudConflict(vault, service, manifest);
+    cloud.download.mockClear();
+    const createCopy = vi.fn(async (path: string, bytes: Uint8Array) => {
+      await vault.writeBinary(path, bytes);
+    });
+    const currentLocal = vault.binary.get(conflict.vaultPath)!;
+
+    await vault.writeBinary(conflict.vaultPath, new Uint8Array([7, 8]));
+    await expect(
+      service.resolveCloudMirrorConflict(
+        conflict,
+        "use-cloud",
+        manifest,
+        createCopy,
+      ),
+    ).rejects.toThrow("vault copy changed");
+    expect(cloud.download).not.toHaveBeenCalled();
+    expect(vault.binary.get(conflict.vaultPath)).toEqual(
+      new Uint8Array([7, 8]),
+    );
+    await vault.writeBinary(conflict.vaultPath, currentLocal);
+
+    cloud.getDownloadDescriptor.mockResolvedValueOnce({
+      url: "https://download.example/changed.note",
+      md5: bytesMd5(new Uint8Array([5, 6])),
+    });
+    await expect(
+      service.resolveCloudMirrorConflict(
+        conflict,
+        "keep-both",
+        manifest,
+        createCopy,
+      ),
+    ).rejects.toThrow("Cloud copy changed");
+    expect(createCopy).not.toHaveBeenCalled();
+
+    cloud.getDownloadDescriptor.mockResolvedValueOnce(descriptor);
+    cloud.download.mockResolvedValueOnce(new Uint8Array([5, 6]));
+    await expect(
+      service.resolveCloudMirrorConflict(
+        conflict,
+        "use-cloud",
+        manifest,
+        createCopy,
+      ),
+    ).rejects.toThrow("checksum");
+    expect(vault.binary.get(conflict.vaultPath)).toEqual(currentLocal);
+    expect(createCopy).not.toHaveBeenCalled();
   });
 });

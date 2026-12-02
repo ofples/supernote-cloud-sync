@@ -4,6 +4,10 @@ import type {
   WifiMirrorAcknowledgement,
   WifiMirrorConflict,
 } from "./wifi-mirror-conflict";
+import type {
+  CloudMirrorAcknowledgement,
+  CloudMirrorConflict,
+} from "./cloud-mirror-conflict";
 import type { ReaderTheme } from "../viewer/reader-toolbar";
 import {
   normalizePerformanceDiagnostics,
@@ -34,6 +38,8 @@ export interface InstanceState {
   pairBaselines: Record<string, PairBaseline>;
   wifiConflicts: Record<string, WifiMirrorConflict>;
   wifiAcknowledgements: Record<string, WifiMirrorAcknowledgement>;
+  cloudConflicts: Record<string, CloudMirrorConflict>;
+  cloudAcknowledgements: Record<string, CloudMirrorAcknowledgement>;
   mirrorDirectories: Record<string, MirrorDirectoryState>;
   lastSendDestination: SendDestination | null;
   deviceAddress: string;
@@ -58,6 +64,8 @@ export const emptyInstanceState = (): InstanceState => ({
   pairBaselines: {},
   wifiConflicts: {},
   wifiAcknowledgements: {},
+  cloudConflicts: {},
+  cloudAcknowledgements: {},
   mirrorDirectories: {},
   lastSendDestination: null,
   deviceAddress: "",
@@ -181,6 +189,30 @@ const validWifiMap = <T>(
   ) as Record<string, T>;
 };
 
+const validMd5 = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-f\d]{32}$/i.test(value);
+
+const validCloudConflict = (value: unknown): value is CloudMirrorConflict =>
+  isRecord(value) &&
+  typeof value.id === "string" &&
+  value.id.length > 0 &&
+  isRecord(value.file) &&
+  value.file.id === value.id &&
+  value.file.isFolder === false &&
+  typeof value.remotePath === "string" &&
+  validRelativePath(value.remotePath.replace(/^\//, "")) &&
+  validRelativePath(value.vaultPath) &&
+  validMd5(value.localMd5) &&
+  validMd5(value.cloudMd5);
+
+const validCloudAcknowledgement = (
+  value: unknown,
+): value is CloudMirrorAcknowledgement =>
+  isRecord(value) &&
+  validRelativePath(value.vaultPath) &&
+  validMd5(value.localMd5) &&
+  validMd5(value.cloudMd5);
+
 const parseInstanceState = (value: unknown): InstanceState | null => {
   if (
     !isRecord(value) ||
@@ -218,6 +250,11 @@ const parseInstanceState = (value: unknown): InstanceState | null => {
   state.wifiAcknowledgements = validWifiMap(
     value.wifiAcknowledgements,
     validWifiAcknowledgement,
+  );
+  state.cloudConflicts = validWifiMap(value.cloudConflicts, validCloudConflict);
+  state.cloudAcknowledgements = validWifiMap(
+    value.cloudAcknowledgements,
+    validCloudAcknowledgement,
   );
   state.deviceAddress =
     typeof value.deviceAddress === "string" ? value.deviceAddress : "";

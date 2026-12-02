@@ -109,6 +109,97 @@ describe("InstanceStateStore", () => {
     });
   });
 
+  it("round-trips Cloud mirror conflicts and acknowledgements", () => {
+    const storage = new MemoryLocalStorage();
+    const store = new InstanceStateStore(storage);
+    const state = {
+      ...emptyInstanceState(),
+      cloudConflicts: {
+        "remote-file": {
+          id: "remote-file",
+          file: {
+            id: "remote-file",
+            directoryId: "root",
+            fileName: "notebook.note",
+            isFolder: false as const,
+            md5: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            size: 12,
+            createTime: 1,
+            updateTime: 2,
+          },
+          remotePath: "/Document/notebook.note",
+          vaultPath: "Cloud/Document/notebook.note",
+          localMd5: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          cloudMd5: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        },
+      },
+      cloudAcknowledgements: {
+        "Cloud/Document/notebook.note": {
+          vaultPath: "Cloud/Document/notebook.note",
+          localMd5: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          cloudMd5: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        },
+      },
+    };
+
+    store.save(state);
+
+    expect(store.load()).toEqual(state);
+  });
+
+  it("defaults missing Cloud state and filters malformed Cloud entries", () => {
+    const storage = new MemoryLocalStorage();
+    const oldState = { ...emptyInstanceState() } as Record<string, unknown>;
+    delete oldState.cloudConflicts;
+    delete oldState.cloudAcknowledgements;
+    storage.value = oldState;
+    expect(new InstanceStateStore(storage).load()).toMatchObject({
+      cloudConflicts: {},
+      cloudAcknowledgements: {},
+    });
+
+    storage.value = {
+      ...emptyInstanceState(),
+      cloudConflicts: {
+        malformedFileId: {
+          id: "remote-file",
+          file: { id: "different-file", isFolder: false },
+          remotePath: "Document/notebook.note",
+          vaultPath: "Cloud/notebook.note",
+          localMd5: "a".repeat(32),
+          cloudMd5: "b".repeat(32),
+        },
+        malformedPath: {
+          id: "remote-file-2",
+          file: { id: "remote-file-2", isFolder: false },
+          remotePath: "../notebook.note",
+          vaultPath: "Cloud/notebook.note",
+          localMd5: "a".repeat(32),
+          cloudMd5: "b".repeat(32),
+        },
+        malformedDigest: {
+          id: "remote-file-3",
+          file: { id: "remote-file-3", isFolder: false },
+          remotePath: "Document/notebook.note",
+          vaultPath: "Cloud/notebook.note",
+          localMd5: "not-an-md5",
+          cloudMd5: "b".repeat(32),
+        },
+      },
+      cloudAcknowledgements: {
+        malformed: {
+          vaultPath: "../notebook.note",
+          localMd5: "a".repeat(32),
+          cloudMd5: "b".repeat(32),
+        },
+      },
+    };
+    expect(new InstanceStateStore(storage).load()).toMatchObject({
+      cloudConflicts: {},
+      cloudAcknowledgements: {},
+    });
+  });
+
   it("rebuilds safely when device-local state is corrupt", () => {
     const storage = new MemoryLocalStorage();
     storage.value = {

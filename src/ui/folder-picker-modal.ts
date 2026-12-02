@@ -260,7 +260,11 @@ export class FolderPickerModal extends Modal {
         syncHost,
         this.options.syncActivity.runs,
         this.options.syncActivity.openActivity,
-        { source: this.source },
+        {
+          source: this.source,
+          actions: this.options.syncActivity.actions,
+          bulkActions: this.options.syncActivity.bulkActions,
+        },
       );
     }
     this.listEl = this.contentEl.createDiv({
@@ -285,6 +289,21 @@ export class FolderPickerModal extends Modal {
     direction: NavigationDirection = "replace",
   ): Promise<void> {
     const generation = ++this.renderGeneration;
+    const priorListScroll =
+      direction === "replace" ? this.listEl.scrollTop : null;
+    const restoreListScroll = (): void => {
+      if (
+        priorListScroll === null ||
+        this.closed ||
+        generation !== this.renderGeneration
+      )
+        return;
+      this.listEl.scrollTop = priorListScroll;
+      window.requestAnimationFrame(() => {
+        if (!this.closed && generation === this.renderGeneration)
+          this.listEl.scrollTop = priorListScroll;
+      });
+    };
     const location = this.currentLocation;
     this.renderBreadcrumbs();
     this.renderCurrentAction(location);
@@ -298,6 +317,7 @@ export class FolderPickerModal extends Modal {
         text: "Sign in to browse Supernote Cloud.",
         cls: "supernote-sync-muted",
       });
+      restoreListScroll();
       return;
     }
     this.renderLoadingState(direction);
@@ -328,11 +348,13 @@ export class FolderPickerModal extends Modal {
             : "No folders or files are in this location.",
           cls: "supernote-sync-muted",
         });
+        restoreListScroll();
         return;
       }
       for (const item of visibleItems) {
         this.renderItem(results, item, location);
       }
+      restoreListScroll();
     } catch (error) {
       if (generation !== this.renderGeneration) {
         return;
@@ -349,6 +371,7 @@ export class FolderPickerModal extends Modal {
       this.createTextButton(failure, "Retry", () => {
         void this.renderDirectory();
       });
+      restoreListScroll();
     }
   }
 

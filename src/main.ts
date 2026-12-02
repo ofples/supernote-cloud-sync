@@ -78,7 +78,12 @@ import {
   type DesktopBinaryStatus,
 } from "./shared/desktop-command";
 import { RunConsoleController } from "./run/run-console";
-import { RunRegistry } from "./run/run-registry";
+import { RunRegistry, type SyncFileProgress } from "./run/run-registry";
+import type { SyncIssueAction } from "./run/sync-progress-view";
+import type {
+  CloudMirrorConflict,
+  CloudMirrorResolution,
+} from "./sync/cloud-mirror-conflict";
 import { md5 } from "./shared/md5";
 import {
   normalizeOptionalRelativePath,
@@ -133,6 +138,7 @@ import {
   mirrorPathKey,
   shouldRemoveMissingMirrorEntry,
   SyncService,
+  type MirrorResult,
 } from "./sync/sync-service";
 import {
   automationResultNotice,
@@ -383,6 +389,10 @@ export default class SupernoteSyncPlugin extends Plugin {
   });
   private readonly apiModelCatalog = new ApiModelCatalog();
   private readonly runs = new RunRegistry();
+  private readonly syncRetries = new Map<
+    string,
+    Map<string, () => Promise<void>>
+  >();
   private instanceStateStore!: InstanceStateStore;
   private instanceState: InstanceState = emptyInstanceState();
   private runConsole: RunConsoleController | null = null;
@@ -405,6 +415,9 @@ export default class SupernoteSyncPlugin extends Plugin {
     return {
       runs: this.runs,
       openActivity: () => this.runConsole?.open(),
+      actions: (runId: string, file: SyncFileProgress) =>
+        this.syncIssueActions(runId, file),
+      bulkActions: (runId: string) => this.syncBulkActions(runId),
     };
   }
 
@@ -638,8 +651,11 @@ export default class SupernoteSyncPlugin extends Plugin {
         resolve: (conflictId, resolution) =>
           this.resolveWifiConflict(conflictId, resolution),
       },
+      this.syncActivity.actions,
+      this.syncActivity.bulkActions,
     );
     this.refreshConflictAttention();
+    this.restorePendingSyncIssues();
 
     this.registerView(
       NOTE_VIEW_TYPE,
@@ -2108,6 +2124,11 @@ export default class SupernoteSyncPlugin extends Plugin {
       );
       const { files, warnings } = await loadFiles();
       activity.setSyncFiles(files.map((file) => file.relativePath));
+      for (const file of files) {
+        this.registerSyncRetry(activity.id, file.relativePath, () =>
+          this.retryWifiFile(activity.id, connection, file),
+        );
+      }
       if (files.length === 0) {
         if (warnings.length > 0) throw new Error(warnings.join("\n"));
         const empty = "No notebooks found in the selected Mirror folders.";
@@ -2335,10 +2356,14 @@ export default class SupernoteSyncPlugin extends Plugin {
       }
       activity.finish(syncCompletionOutcome(warnings.length));
       if (!openNotebook || warnings.length > 0) {
-        const details = warnings.length
-          ? "\n" + warnings.slice(0, 3).join("\n")
-          : "";
-        new Notice("Supernote Wi-Fi: " + summary + details, 8_000);
+        new Notice(
+          "Supernote Wi-Fi: " +
+            summary +
+            (warnings.length
+              ? " Review the file actions in sync progress."
+              : ""),
+          8_000,
+        );
       }
     } catch (error) {
       activity.setSyncPhase(errorMessage(error));
@@ -2477,6 +2502,11 @@ export default class SupernoteSyncPlugin extends Plugin {
         activity.setSyncFiles(
           [...filesToSync.values()].map((input) => input.remotePath),
         );
+        for (const input of filesToSync.values()) {
+          this.registerSyncRetry(activity.id, input.remotePath, () =>
+            this.retryCloudFile(activity.id, input),
+          );
+        }
         activity.setSyncPhase("Checking Cloud notebooks");
         if (mirrorSnapshotComplete) {
           for (const directory of directoriesToMirror.values()) {
@@ -2551,7 +2581,9 @@ export default class SupernoteSyncPlugin extends Plugin {
                   );
                 }
               },
+              this.instanceState.cloudAcknowledgements[input.file.id],
             );
+            await this.rememberCloudResult(input, result);
             if (result.status === "mirrored") {
               synced += 1;
               activity.updateSyncFile(input.remotePath, "downloaded");
@@ -2567,12 +2599,12 @@ export default class SupernoteSyncPlugin extends Plugin {
               activity.updateSyncFile(
                 input.remotePath,
                 "needs-attention",
-                "Kept the device copy. Review the Cloud copy in Browse files.",
+                "Cloud and the vault have different versions. Choose which copy to keep below.",
               );
               failed.push(
-                "Kept the device copy of " +
+                "Kept the vault copy of " +
                   input.remotePath +
-                  ". If you want the cloud version, review it in Browse cloud.",
+                  ". Choose a version using this file's actions.",
               );
             } else {
               skipped += 1;
@@ -2775,9 +2807,8 @@ export default class SupernoteSyncPlugin extends Plugin {
           activity.append("stderr", `${warning}\n`);
         }
         new Notice(
-          `${summary}, ${warnings.length} need attention.\n` +
-            warnings.join("\n"),
-          12_000,
+          `${summary}, ${warnings.length} need attention. Review the file actions in sync progress.`,
+          8_000,
         );
       } else {
         new Notice(summary);
@@ -3049,6 +3080,509 @@ export default class SupernoteSyncPlugin extends Plugin {
     return this.createExportService().getDefaults(rawNotePath);
   }
 
+  private registerSyncRetry(
+    runId: string,
+    path: string,
+    retry: () => Promise<void>,
+  ): void {
+    for (const id of this.syncRetries.keys()) {
+      if (!this.runs.record(id)) this.syncRetries.delete(id);
+    }
+    const retries =
+      this.syncRetries.get(runId) ?? new Map<string, () => Promise<void>>();
+    retries.set(path, retry);
+    this.syncRetries.set(runId, retries);
+  }
+
+  private restorePendingSyncIssues(): void {
+    const groups = [
+      {
+        engine: "device" as const,
+        files: Object.values(this.instanceState.wifiConflicts).map(
+          (conflict) => ({
+            path: conflict.file.relativePath,
+            retry: (runId: string) =>
+              this.retryWifiFile(
+                runId,
+                {
+                  client: new SupernoteDeviceClient({
+                    baseUrl: conflict.address,
+                  }),
+                  address: conflict.address,
+                  source: conflict.source,
+                },
+                conflict.file,
+              ),
+          }),
+        ),
+      },
+      {
+        engine: "cloud" as const,
+        files: Object.values(this.instanceState.cloudConflicts).map(
+          (conflict) => ({
+            path: conflict.remotePath,
+            retry: (runId: string) =>
+              this.retryCloudFile(runId, {
+                file: conflict.file,
+                remotePath: conflict.remotePath,
+              }),
+          }),
+        ),
+      },
+    ];
+    for (const group of groups) {
+      if (
+        !group.files.length ||
+        this.runs
+          .records()
+          .some((run) => run.engine === group.engine && run.syncProgress)
+      )
+        continue;
+      const activity = this.runs.start({
+        kind: "sync",
+        engine: group.engine,
+        model: "review",
+        label: `${group.engine === "cloud" ? "Cloud" : "Wi-Fi"} notebooks needing attention`,
+      });
+      activity.setSyncPhase("Choose which copies to keep.");
+      activity.setSyncFiles(group.files.map((file) => file.path));
+      for (const file of group.files) {
+        this.registerSyncRetry(activity.id, file.path, () =>
+          file.retry(activity.id),
+        );
+        activity.updateSyncFile(
+          file.path,
+          "needs-attention",
+          "The vault and source copies have different versions.",
+        );
+      }
+      activity.finish("failed");
+    }
+  }
+
+  private syncIssueActions(
+    runId: string,
+    file: SyncFileProgress,
+  ): SyncIssueAction[] {
+    if (!["needs-attention", "failed", "not-checked"].includes(file.status))
+      return [];
+    const run = this.runs.record(runId);
+    if (!run) return [];
+    const disabled = run.status === "running";
+    const availability = {
+      disabled,
+      ...(disabled
+        ? { disabledReason: "Available when this sync finishes." }
+        : {}),
+    };
+    const retry = this.syncRetries.get(runId)?.get(file.path);
+    const cloud =
+      run.engine === "cloud"
+        ? Object.values(this.instanceState.cloudConflicts).find(
+            (conflict) => conflict.remotePath === file.path,
+          )
+        : undefined;
+    const wifi =
+      run.engine === "device"
+        ? Object.values(this.instanceState.wifiConflicts).find(
+            (conflict) => conflict.file.relativePath === file.path,
+          )
+        : undefined;
+    const actions: SyncIssueAction[] = [];
+    if (cloud) {
+      actions.push(
+        {
+          id: "keep-vault",
+          label: "Keep vault copy",
+          ...availability,
+          run: () => this.resolveCloudConflict(cloud.id, "keep-vault", runId),
+        },
+        {
+          id: "use-cloud",
+          label: "Use Cloud copy",
+          warning: true,
+          ...availability,
+          run: () => this.resolveCloudConflict(cloud.id, "use-cloud", runId),
+        },
+        {
+          id: "keep-both",
+          label: "Keep both",
+          ...availability,
+          run: () => this.resolveCloudConflict(cloud.id, "keep-both", runId),
+        },
+      );
+    } else if (wifi) {
+      actions.push(
+        {
+          id: "keep-vault",
+          label: "Keep vault copy",
+          ...availability,
+          run: () => this.resolveWifiConflict(wifi.id, "keep-vault", runId),
+        },
+        {
+          id: "use-device",
+          label: "Use Supernote copy",
+          warning: true,
+          ...availability,
+          run: () => this.resolveWifiConflict(wifi.id, "use-device", runId),
+        },
+        {
+          id: "keep-both",
+          label: "Keep both",
+          ...availability,
+          run: () => this.resolveWifiConflict(wifi.id, "keep-both", runId),
+        },
+      );
+    }
+    if (retry) {
+      actions.push({
+        id: "retry",
+        label: actions.length ? "Check again" : "Retry",
+        ...availability,
+        run: retry,
+      });
+    } else if (actions.length === 0) {
+      actions.push({
+        id: "retry",
+        label: "Retry sync",
+        ...availability,
+        run: () => this.retrySyncSource(run.engine),
+      });
+    }
+    return actions;
+  }
+
+  private syncBulkActions(runId: string): SyncIssueAction[] {
+    const run = this.runs.record(runId);
+    if (!run?.syncProgress) return [];
+    const choices = run.syncProgress.files.map((file) =>
+      this.syncIssueActions(runId, file),
+    );
+    const keep = choices.flatMap((actions) =>
+      actions.filter((action) => action.id === "keep-vault"),
+    );
+    if (keep.length === 0) {
+      const unresolved =
+        run.syncProgress.files.length === 0 ||
+        run.syncProgress.files.some((file) =>
+          ["failed", "needs-attention", "not-checked"].includes(file.status),
+        );
+      return run.status === "failed" && unresolved
+        ? [
+            {
+              id: "retry-sync",
+              label: "Retry sync",
+              run: () => this.retrySyncSource(run.engine),
+            },
+          ]
+        : [];
+    }
+    const use = choices.flatMap((actions) =>
+      actions.filter(
+        (action) => action.id === "use-cloud" || action.id === "use-device",
+      ),
+    );
+    const disabled = run.status === "running";
+    return [
+      {
+        id: "keep-all-vault",
+        label: `Keep all vault copies (${keep.length})`,
+        disabled,
+        run: () => this.runBulkChoices(keep),
+      },
+      {
+        id: "use-all-source",
+        label: `Use all ${run.engine === "cloud" ? "Cloud" : "Supernote"} copies (${use.length})`,
+        disabled,
+        warning: true,
+        run: () => this.runBulkChoices(use),
+      },
+    ];
+  }
+
+  private async runBulkChoices(
+    actions: readonly SyncIssueAction[],
+  ): Promise<void> {
+    const failures: string[] = [];
+    for (const action of actions) {
+      try {
+        if (action.disabled) throw new Error("Wait for this sync to finish.");
+        await action.run();
+      } catch (error) {
+        failures.push(errorMessage(error));
+      }
+    }
+    if (failures.length)
+      throw new Error(
+        `${actions.length - failures.length} resolved, ${failures.length} still need attention. ${failures[0]}`,
+      );
+  }
+
+  private async retrySyncSource(engine: string): Promise<void> {
+    if (engine === "cloud") {
+      if (!(await this.syncMirroredNotebooks()))
+        throw new Error(
+          "Cloud sync could not finish. Review its file results.",
+        );
+      return;
+    }
+    if (engine !== "device" || !this.instanceState.deviceAddress)
+      throw new Error("Connect to your Supernote in the Wi-Fi browser first.");
+    const session = await this.connectDeviceBrowser(
+      this.instanceState.deviceAddress,
+      new AbortController().signal,
+    );
+    await session.syncMirrors();
+  }
+
+  private async rememberCloudResult(
+    input: { file: CloudFile; remotePath: string },
+    result: MirrorResult,
+  ): Promise<void> {
+    const cloudConflicts = { ...this.instanceState.cloudConflicts };
+    const cloudAcknowledgements = {
+      ...this.instanceState.cloudAcknowledgements,
+    };
+    const previous = cloudConflicts[input.file.id];
+    if (result.cloudVersions) {
+      const cloudMd5 = /^[a-f\d]{32}$/i.test(result.cloudVersions.cloudMd5)
+        ? result.cloudVersions.cloudMd5
+        : (await this.cloud.getDownloadDescriptor(input.file.id)).md5;
+      cloudConflicts[input.file.id] = {
+        id: input.file.id,
+        file: input.file,
+        remotePath: input.remotePath,
+        vaultPath: result.vaultPath,
+        ...result.cloudVersions,
+        cloudMd5,
+      };
+      delete cloudAcknowledgements[input.file.id];
+    } else if (result.status === "mirrored" || result.status === "skipped") {
+      delete cloudConflicts[input.file.id];
+      if (!result.cloudAcknowledged)
+        delete cloudAcknowledgements[input.file.id];
+    }
+    if (
+      JSON.stringify(previous) ===
+        JSON.stringify(cloudConflicts[input.file.id]) &&
+      cloudAcknowledgements[input.file.id] ===
+        this.instanceState.cloudAcknowledgements[input.file.id]
+    )
+      return;
+    this.saveCloudConflictState(cloudConflicts, cloudAcknowledgements);
+  }
+
+  private saveCloudConflictState(
+    cloudConflicts: InstanceState["cloudConflicts"],
+    cloudAcknowledgements: InstanceState["cloudAcknowledgements"],
+  ): void {
+    const next = {
+      ...this.instanceState,
+      cloudConflicts,
+      cloudAcknowledgements,
+    };
+    this.instanceStateStore.save(next);
+    this.instanceState = next;
+    this.refreshConflictAttention();
+  }
+
+  private resolveVisibleFile(
+    engine: "cloud" | "device",
+    path: string,
+    status: "downloaded" | "unchanged",
+    detail: string,
+  ): void {
+    for (const run of this.runs.records()) {
+      if (run.engine === engine)
+        this.runs.resolveSyncFile(run.id, path, status, detail);
+    }
+  }
+
+  private async resolveCloudConflict(
+    id: string,
+    resolution: CloudMirrorResolution,
+    runId: string,
+  ): Promise<void> {
+    const blocked = this.downloadBlockingReason;
+    if (blocked) throw new Error(blocked);
+    const conflict: CloudMirrorConflict | undefined =
+      this.instanceState.cloudConflicts[id];
+    if (!conflict) return;
+    if (this.isInPushFolder(conflict.remotePath))
+      throw new Error(
+        "This notebook is managed by the Paired folder. Review it there.",
+      );
+    this.syncInProgress = true;
+    try {
+      const service = this.createSyncService();
+      const manifest = await loadManifest(
+        this.vaultStore,
+        service.manifestPath,
+      );
+      const result = await service.resolveCloudMirrorConflict(
+        conflict,
+        resolution,
+        manifest,
+        (path, bytes) => this.vaultStore.createBinary(path, bytes),
+      );
+      if (resolution === "use-cloud")
+        await saveManifest(this.vaultStore, service.manifestPath, manifest);
+      const conflicts = { ...this.instanceState.cloudConflicts };
+      const acknowledgements = { ...this.instanceState.cloudAcknowledgements };
+      delete conflicts[id];
+      if (result.acknowledgement) acknowledgements[id] = result.acknowledgement;
+      else delete acknowledgements[id];
+      this.saveCloudConflictState(conflicts, acknowledgements);
+      this.resolveVisibleFile(
+        "cloud",
+        conflict.remotePath,
+        resolution === "use-cloud" || result.copyPath
+          ? "downloaded"
+          : "unchanged",
+        result.copyPath
+          ? `Kept both. Cloud copy saved at ${result.copyPath}.`
+          : resolution === "use-cloud"
+            ? "Used the Cloud copy."
+            : "Kept the vault copy.",
+      );
+    } catch (error) {
+      this.runs.reportSyncIssue(
+        runId,
+        conflict.remotePath,
+        errorMessage(error),
+      );
+      throw error;
+    } finally {
+      this.syncInProgress = false;
+    }
+  }
+
+  private async retryCloudFile(
+    runId: string,
+    input: { file: CloudFile; remotePath: string },
+  ): Promise<void> {
+    await this.runFileRetry(runId, input.remotePath, "cloud", async () => {
+      if (this.isInPushFolder(input.remotePath))
+        throw new Error(
+          "This notebook is managed by the Paired folder. Review it there.",
+        );
+      const items = await this.cloud.listDirectory(input.file.directoryId);
+      const fresh = items.find((item) => item.id === input.file.id);
+      if (!fresh || fresh.isFolder)
+        throw new Error("This Cloud file is unavailable. Refresh its folder.");
+      const current = {
+        file: { ...fresh, isFolder: false as const },
+        remotePath: input.remotePath,
+      };
+      const service = this.createSyncService();
+      const result = await service.mirrorFile(
+        current,
+        undefined,
+        false,
+        undefined,
+        this.instanceState.cloudAcknowledgements[fresh.id],
+      );
+      await this.rememberCloudResult(current, result);
+      return result;
+    });
+  }
+
+  private async retryWifiFile(
+    runId: string,
+    original: WifiMirrorConnection,
+    file: DeviceFileEntry,
+  ): Promise<void> {
+    await this.runFileRetry(runId, file.relativePath, "device", async () => {
+      const address = this.instanceState.deviceAddress || original.address;
+      const client = new SupernoteDeviceClient({ baseUrl: address });
+      const source = md5(new TextEncoder().encode(new URL(address).origin));
+      const parent = file.relativePath.slice(
+        0,
+        Math.max(0, file.relativePath.lastIndexOf("/")),
+      );
+      const fresh = (await client.listDirectory(parent)).find(
+        (item) => !item.isDirectory && item.relativePath === file.relativePath,
+      );
+      if (!fresh)
+        throw new Error(
+          "This notebook is unavailable. Refresh its device folder.",
+        );
+      if (!this.isDeviceEntryAvailable(fresh))
+        throw new Error("This notebook is unavailable for Wi-Fi mirroring.");
+      const service = this.createSyncService();
+      const manifest = await loadManifest(
+        this.vaultStore,
+        service.manifestPath,
+      );
+      const id = wifiMirrorConflictId(source, fresh.relativePath);
+      const result = await service.mirrorDeviceNotebook(
+        fresh,
+        source,
+        () => client.downloadFile(fresh.relativePath),
+        manifest,
+        this.reuseCloudCopiesOnWifi,
+        this.instanceState.wifiAcknowledgements[id],
+      );
+      await saveManifest(this.vaultStore, service.manifestPath, manifest);
+      const conflicts = { ...this.instanceState.wifiConflicts };
+      const acknowledgements = { ...this.instanceState.wifiAcknowledgements };
+      for (const prior of Object.values(conflicts))
+        if (prior.file.relativePath === fresh.relativePath)
+          delete conflicts[prior.id];
+      if (result.wifiVersions) {
+        conflicts[id] = {
+          id,
+          file: fresh,
+          address,
+          source,
+          vaultPath: result.vaultPath,
+          ...result.wifiVersions,
+        };
+        delete acknowledgements[id];
+      } else if (!result.wifiAcknowledged) delete acknowledgements[id];
+      this.saveWifiConflictState(conflicts, acknowledgements);
+      return result;
+    });
+  }
+
+  private async runFileRetry(
+    runId: string,
+    path: string,
+    engine: "cloud" | "device",
+    operation: () => Promise<MirrorResult>,
+  ): Promise<void> {
+    const blocked = this.downloadBlockingReason;
+    if (blocked) throw new Error(blocked);
+    this.syncInProgress = true;
+    try {
+      const result = await operation();
+      if (result.status === "mirrored" || result.status === "skipped") {
+        this.resolveVisibleFile(
+          engine,
+          path,
+          result.status === "mirrored" ? "downloaded" : "unchanged",
+          result.reusedCloudCopy
+            ? "Reused the Cloud copy."
+            : result.status === "mirrored"
+              ? "Downloaded the current source copy."
+              : "The retained copy is current.",
+        );
+      } else {
+        this.runs.reportSyncIssue(
+          runId,
+          path,
+          result.wifiConflictReason ??
+            "Versions differ. Choose which copy to keep below.",
+        );
+      }
+    } catch (error) {
+      this.runs.reportSyncIssue(runId, path, errorMessage(error));
+      throw error;
+    } finally {
+      this.syncInProgress = false;
+    }
+  }
+
   private createSyncService(): SyncService {
     return new SyncService({
       cloud: this.cloud,
@@ -3077,9 +3611,11 @@ export default class SupernoteSyncPlugin extends Plugin {
   private refreshConflictAttention(): void {
     const pairCount = this.pairConflicts().length;
     const wifiCount = Object.keys(this.instanceState.wifiConflicts).length;
-    const count = pairCount + wifiCount;
-    const label =
-      pairCount && wifiCount
+    const cloudCount = Object.keys(this.instanceState.cloudConflicts).length;
+    const count = pairCount + wifiCount + cloudCount;
+    const label = cloudCount
+      ? "Notebook conflict"
+      : pairCount && wifiCount
         ? "Supernote conflict"
         : wifiCount
           ? "Wi-Fi notebook"
@@ -3105,6 +3641,7 @@ export default class SupernoteSyncPlugin extends Plugin {
   private async resolveWifiConflict(
     conflictId: string,
     resolution: WifiMirrorResolution,
+    inlineRunId?: string,
   ): Promise<void> {
     const blocked = this.downloadBlockingReason;
     if (blocked) throw new Error(blocked);
@@ -3116,15 +3653,17 @@ export default class SupernoteSyncPlugin extends Plugin {
     }
 
     this.syncInProgress = true;
-    const activity = this.runs.start({
-      kind: "sync",
-      label: "Resolving Wi-Fi notebook conflict",
-      engine: "device",
-      model: "Browse & Access",
-    });
-    activity.setSyncFiles([conflict.file.relativePath]);
-    activity.setSyncPhase("Reviewing notebook versions");
-    activity.updateSyncFile(conflict.file.relativePath, "checking");
+    const activity = inlineRunId
+      ? undefined
+      : this.runs.start({
+          kind: "sync",
+          label: "Resolving Wi-Fi notebook conflict",
+          engine: "device",
+          model: "Browse & Access",
+        });
+    activity?.setSyncFiles([conflict.file.relativePath]);
+    activity?.setSyncPhase("Reviewing notebook versions");
+    activity?.updateSyncFile(conflict.file.relativePath, "checking");
     try {
       const service = this.createSyncService();
       const manifest = await loadManifest(
@@ -3136,8 +3675,8 @@ export default class SupernoteSyncPlugin extends Plugin {
         resolution,
         manifest,
         async () => {
-          activity.updateSyncFile(conflict.file.relativePath, "downloading");
-          activity.append(
+          activity?.updateSyncFile(conflict.file.relativePath, "downloading");
+          activity?.append(
             "stdout",
             `Downloading ${conflict.file.relativePath}.\n`,
           );
@@ -3186,7 +3725,19 @@ export default class SupernoteSyncPlugin extends Plugin {
         delete wifiAcknowledgements[conflictId];
       }
       this.saveWifiConflictState(wifiConflicts, wifiAcknowledgements);
-      activity.updateSyncFile(
+      this.resolveVisibleFile(
+        "device",
+        conflict.file.relativePath,
+        resolution === "use-device" || result.copyPath
+          ? "downloaded"
+          : "unchanged",
+        result.copyPath
+          ? "Kept both notebook versions."
+          : resolution === "use-device"
+            ? "Used the Supernote copy."
+            : "Kept the vault copy.",
+      );
+      activity?.updateSyncFile(
         conflict.file.relativePath,
         resolution === "use-device" || result.copyPath
           ? "downloaded"
@@ -3196,28 +3747,34 @@ export default class SupernoteSyncPlugin extends Plugin {
           : "Applied your version choice.",
       );
       if (result.copyPath) {
-        activity.append(
+        activity?.append(
           "stdout",
           `Saved ${result.copyPath}. Kept ${conflict.vaultPath}.\n`,
         );
       } else if (resolution === "use-device") {
-        activity.append(
+        activity?.append(
           "stdout",
           `Used the Supernote copy at ${conflict.vaultPath}.\n`,
         );
       } else {
-        activity.append("stdout", `Kept ${conflict.vaultPath}.\n`);
+        activity?.append("stdout", `Kept ${conflict.vaultPath}.\n`);
       }
-      activity.finish("succeeded");
+      activity?.finish("succeeded");
     } catch (error) {
-      activity.updateSyncFile(
+      if (inlineRunId)
+        this.runs.reportSyncIssue(
+          inlineRunId,
+          conflict.file.relativePath,
+          errorMessage(error),
+        );
+      activity?.updateSyncFile(
         conflict.file.relativePath,
         "failed",
         errorMessage(error),
       );
-      activity.setSyncPhase(errorMessage(error));
-      activity.append("stderr", errorMessage(error) + "\n");
-      activity.finish("failed");
+      activity?.setSyncPhase(errorMessage(error));
+      activity?.append("stderr", errorMessage(error) + "\n");
+      activity?.finish("failed");
       throw error;
     } finally {
       this.syncInProgress = false;

@@ -52,9 +52,11 @@ Activity to review the results, open the activity, or copy its log.
 
 ### Wi-Fi notebook conflicts
 
-When a Wi-Fi notebook and its mirrored vault file have both changed, the
-conflict appears in the **Activity** section as a Wi-Fi notebook needing
-attention. Choose one action:
+When a Cloud or Wi-Fi notebook and its mirrored vault file have both changed,
+the conflict appears inline in that run's **Activity** progress as a file
+needing attention. Cloud conflicts offer **Keep vault copy**, **Use Cloud
+copy**, or **Keep both**. Wi-Fi conflicts offer **Keep vault copy**, **Use
+Supernote copy**, or **Keep both**:
 
 - **Keep vault copy** leaves the vault file in place and acknowledges this
   conflict until either the vault or device version changes.
@@ -63,9 +65,14 @@ attention. Choose one action:
 - **Keep both** leaves the vault file in place and saves a separate `.note`
   sibling copy. The device is never written to by these actions.
 
-Older plain Wi-Fi conflict warnings already in the log are not queued for
-review. Run Wi-Fi sync again or open that notebook from Wi-Fi to queue it for
-attention. Routine Wi-Fi warnings continue to appear in the log.
+For a run with several conflicts, **Keep all vault copies** and **Use all Cloud
+copies** or **Use all Supernote copies** apply the matching choice to each
+visible conflict in that run. The actions proceed one at a time; a failed item
+does not prevent the remaining choices from being attempted. Results and
+resolution notes stay in the run's Activity history. Older Wi-Fi conflict
+warnings already in the log are not queued for review. Run Wi-Fi sync again or
+open that notebook from Wi-Fi to queue it for attention. Routine Wi-Fi warnings
+continue to appear in the log.
 
 ## Support the project
 

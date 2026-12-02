@@ -377,4 +377,79 @@ describe("RunRegistry", () => {
     run.updateSyncFile("late.note", "downloaded");
     expect(registry.record(run.id)?.syncProgress?.files).toHaveLength(1);
   });
+
+  it("resolves only an existing issue row on a completed run and retains its history", () => {
+    const registry = new RunRegistry({ id: () => "completed-sync" });
+    const run = registry.start({
+      kind: "sync",
+      label: "Cloud sync",
+      engine: "cloud",
+      model: "mirror",
+    });
+    run.setSyncFiles(["attention.note", "failed.note", "healthy.note"]);
+    run.updateSyncFile("attention.note", "needs-attention", "Local edit");
+    run.updateSyncFile("failed.note", "failed", "Download failed");
+    run.updateSyncFile("healthy.note", "unchanged", "Already current");
+    run.append("stdout", "Earlier sync log\n");
+    run.finish("failed");
+    const oldLog = registry.logText(run.id);
+    const signals: string[] = [];
+    registry.subscribe((signal) => {
+      if (signal.type === "metadata") signals.push(signal.runId);
+    });
+
+    registry.resolveSyncFile(
+      run.id,
+      "attention.note",
+      "downloaded",
+      "Resolved from Cloud",
+    );
+    registry.resolveSyncFile(
+      run.id,
+      "failed.note",
+      "unchanged",
+      "Verified unchanged",
+    );
+    registry.resolveSyncFile(
+      run.id,
+      "healthy.note",
+      "downloaded",
+      "Must not rewrite completed rows",
+    );
+    registry.resolveSyncFile(
+      run.id,
+      "missing.note",
+      "downloaded",
+      "Must not create a row",
+    );
+
+    expect(registry.record(run.id)?.status).toBe("failed");
+    expect(registry.record(run.id)?.syncProgress?.files).toEqual([
+      {
+        path: "attention.note",
+        status: "downloaded",
+        detail: "Resolved from Cloud",
+        resolved: true,
+      },
+      {
+        path: "failed.note",
+        status: "unchanged",
+        detail: "Verified unchanged",
+        resolved: true,
+      },
+      { path: "healthy.note", status: "unchanged", detail: "Already current" },
+    ]);
+    expect(registry.logText(run.id)).toContain(oldLog);
+    expect(registry.logText(run.id)).toContain(
+      "attention.note: Resolved from Cloud",
+    );
+    expect(registry.logText(run.id)).toContain(
+      "failed.note: Verified unchanged",
+    );
+    expect(registry.logText(run.id)).not.toContain(
+      "Must not rewrite completed rows",
+    );
+    expect(registry.logText(run.id)).not.toContain("missing.note");
+    expect(signals).toEqual([run.id, run.id]);
+  });
 });

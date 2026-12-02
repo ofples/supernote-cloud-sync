@@ -16,6 +16,11 @@ import {
   type SyncManifestFile,
 } from "./manifest";
 import type { VaultStore } from "./vault-store";
+import type {
+  CloudMirrorAcknowledgement,
+  CloudMirrorConflict,
+  CloudMirrorResolution,
+} from "./cloud-mirror-conflict";
 import {
   canReuseCloudCopyOnWifi,
   isDeviceOlderThanCloud,
@@ -52,6 +57,8 @@ export interface MirrorResult {
   wifiVersions?: WifiMirrorVersions;
   wifiAcknowledged?: true;
   wifiConflictReason?: string;
+  cloudVersions?: { localMd5: string; cloudMd5: string };
+  cloudAcknowledged?: true;
 }
 
 export interface MirroredFileRemovalResult {
@@ -255,6 +262,7 @@ export class SyncService {
     callerManifest?: SyncManifest,
     useCloudVersion = false,
     onProgress?: MirrorProgress,
+    acknowledgement?: CloudMirrorAcknowledgement,
   ): Promise<MirrorResult> {
     onProgress?.("checking");
     const manifest =
@@ -323,9 +331,22 @@ export class SyncService {
         existing.vaultPath !== vaultPath ||
         !sameMd5(md5(localBytes), existing.md5))
     ) {
+      const localMd5 = md5(localBytes);
+      const reviewedCloudMd5 =
+        acknowledgement && !/^[a-f\d]{32}$/i.test(input.file.md5)
+          ? (await this.cloud.getDownloadDescriptor(input.file.id)).md5
+          : input.file.md5;
+      if (
+        acknowledgement?.vaultPath === vaultPath &&
+        sameMd5(acknowledgement.localMd5, localMd5) &&
+        sameMd5(acknowledgement.cloudMd5, reviewedCloudMd5)
+      ) {
+        return { status: "skipped", vaultPath, cloudAcknowledged: true };
+      }
       return {
         status: "protected",
         vaultPath,
+        cloudVersions: { localMd5, cloudMd5: input.file.md5 },
         ...(existing?.pageCount !== undefined
           ? { pageCount: existing.pageCount }
           : {}),
@@ -338,11 +359,30 @@ export class SyncService {
       throw this.downloadError(input.file, error);
     }
     if (
+      localBytes &&
+      acknowledgement?.vaultPath === vaultPath &&
+      sameMd5(acknowledgement.localMd5, md5(localBytes)) &&
+      sameMd5(acknowledgement.cloudMd5, descriptor.md5)
+    ) {
+      return { status: "skipped", vaultPath, cloudAcknowledged: true };
+    }
+    if (
       existing?.awaitingCloud &&
       !sameMd5(existing.md5, descriptor.md5) &&
       !useCloudVersion
     ) {
-      return { status: "source-conflict", vaultPath };
+      return {
+        status: "source-conflict",
+        vaultPath,
+        ...(localBytes
+          ? {
+              cloudVersions: {
+                localMd5: md5(localBytes),
+                cloudMd5: descriptor.md5,
+              },
+            }
+          : {}),
+      };
     }
 
     if (
@@ -384,22 +424,13 @@ export class SyncService {
     const pageCount = input.file.fileName.toLowerCase().endsWith(".note")
       ? await this.readNotebookPageCount(vaultPath, descriptor.md5, bytes)
       : undefined;
-    const entry: SyncManifestFile = {
-      remoteId: input.file.id,
-      directoryId: input.file.directoryId,
-      fileName: input.file.fileName,
-      remotePath,
-      md5: descriptor.md5,
-      updateTime: input.file.updateTime,
+    const entry = this.cloudManifestEntry(
+      input,
       vaultPath,
-      syncedAt: this.now().toISOString(),
-      ...(pageCount !== undefined ? { pageCount } : {}),
-      ...(existing?.lastExport ? { lastExport: existing.lastExport } : {}),
-      ...(existing?.watchHooks ? { watchHooks: existing.watchHooks } : {}),
-      ...(existing?.remotePath === remotePath && existing.deviceRevision
-        ? { deviceRevision: existing.deviceRevision }
-        : {}),
-    };
+      descriptor.md5,
+      pageCount,
+      existing,
+    );
 
     if (existing?.deviceRevision) {
       if (!sameMd5(md5(bytes), descriptor.md5)) {
@@ -427,6 +458,146 @@ export class SyncService {
       vaultPath,
       ...(pageCount !== undefined ? { pageCount } : {}),
     };
+  }
+
+  private cloudManifestEntry(
+    input: FileMirror,
+    vaultPath: string,
+    checksum: string,
+    pageCount: number | undefined,
+    existing?: SyncManifestFile,
+  ): SyncManifestFile {
+    const remotePath = `/${normalizeRemotePath(input.remotePath)}`;
+    return {
+      remoteId: input.file.id,
+      directoryId: input.file.directoryId,
+      fileName: input.file.fileName,
+      remotePath,
+      md5: checksum,
+      updateTime: input.file.updateTime,
+      vaultPath,
+      syncedAt: this.now().toISOString(),
+      ...(pageCount !== undefined ? { pageCount } : {}),
+      ...(existing?.lastExport ? { lastExport: existing.lastExport } : {}),
+      ...(existing?.watchHooks ? { watchHooks: existing.watchHooks } : {}),
+      ...(existing?.remotePath === remotePath && existing.deviceRevision
+        ? { deviceRevision: existing.deviceRevision }
+        : {}),
+    };
+  }
+
+  async resolveCloudMirrorConflict(
+    conflict: CloudMirrorConflict,
+    resolution: CloudMirrorResolution,
+    manifest: SyncManifest,
+    createCopy: (path: string, bytes: Uint8Array) => Promise<void>,
+  ): Promise<{
+    acknowledgement?: CloudMirrorAcknowledgement;
+    copyPath?: string;
+  }> {
+    const matches = Object.values(manifest.files).filter(
+      (entry) => entry.remotePath === conflict.remotePath,
+    );
+    const existing = matches[0];
+    const input = { file: conflict.file, remotePath: conflict.remotePath };
+    const expectedPath =
+      existing?.vaultPath ??
+      allocatedVaultPath(this.targetFolder, input, manifest);
+    if (
+      matches.length > 1 ||
+      (existing &&
+        existing.remoteId !== conflict.file.id &&
+        !isDeviceOnlyId(existing.remoteId)) ||
+      expectedPath !== conflict.vaultPath ||
+      normalizeRelativePath(conflict.vaultPath) !== conflict.vaultPath ||
+      !conflict.vaultPath.startsWith(`${this.targetFolder}/`)
+    )
+      throw new Error(
+        "The notebook path changed. Sync again before resolving this item.",
+      );
+    const initialMd5 = (await this.localRevision(conflict.vaultPath))?.md5;
+    const replacementAlreadyWritten =
+      resolution === "use-cloud" &&
+      initialMd5 &&
+      sameMd5(initialMd5, conflict.cloudMd5);
+    if (
+      !initialMd5 ||
+      (!sameMd5(initialMd5, conflict.localMd5) && !replacementAlreadyWritten)
+    ) {
+      throw new Error(
+        "The vault copy changed. Sync again to review the latest versions.",
+      );
+    }
+    const descriptor = await this.cloud.getDownloadDescriptor(conflict.file.id);
+    if (!sameMd5(descriptor.md5, conflict.cloudMd5)) {
+      throw new Error(
+        "The Cloud copy changed. Sync again to review the latest versions.",
+      );
+    }
+    const checkVault = async () => {
+      if (!(await this.localCopyUnchanged(conflict.vaultPath, initialMd5))) {
+        throw new Error(
+          "The vault copy changed. Sync again to review the latest versions.",
+        );
+      }
+    };
+    const acknowledge = (): CloudMirrorAcknowledgement => ({
+      vaultPath: conflict.vaultPath,
+      localMd5: conflict.localMd5,
+      cloudMd5: descriptor.md5,
+    });
+    if (resolution === "keep-vault") {
+      await checkVault();
+      return { acknowledgement: acknowledge() };
+    }
+    const bytes = await this.cloud.download(descriptor.url);
+    const checksum = md5(bytes);
+    if (!sameMd5(checksum, descriptor.md5))
+      throw new Error(
+        "The downloaded Cloud copy failed its checksum check. Retry this item.",
+      );
+    const pageCount = conflict.file.fileName.toLowerCase().endsWith(".note")
+      ? await this.readNotebookPageCount(conflict.vaultPath, checksum, bytes)
+      : undefined;
+    if (resolution === "keep-both") {
+      if (sameMd5(checksum, initialMd5)) {
+        await checkVault();
+        return { acknowledgement: acknowledge() };
+      }
+      const dot = conflict.vaultPath.lastIndexOf(".");
+      const hasExtension = dot > conflict.vaultPath.lastIndexOf("/");
+      const stem = hasExtension
+        ? conflict.vaultPath.slice(0, dot)
+        : conflict.vaultPath;
+      const extension = hasExtension ? conflict.vaultPath.slice(dot) : "";
+      for (let index = 1; index <= 100; index += 1) {
+        const copyPath = `${stem} (Cloud${index === 1 ? "" : ` ${index}`})${extension}`;
+        const prior = await this.vault.readBinary(copyPath).catch(() => null);
+        if (prior && sameMd5(md5(prior), checksum)) {
+          await checkVault();
+          return { acknowledgement: acknowledge(), copyPath };
+        }
+        if (!(await this.vault.exists(copyPath))) {
+          await checkVault();
+          await createCopy(copyPath, bytes);
+          return { acknowledgement: acknowledge(), copyPath };
+        }
+      }
+      throw new Error("Could not find an available name for the Cloud copy.");
+    }
+    await checkVault();
+    if (!sameMd5(initialMd5, checksum))
+      await this.vault.writeBinary(conflict.vaultPath, bytes);
+    if (existing && existing.remoteId !== conflict.file.id)
+      delete manifest.files[existing.remoteId];
+    manifest.files[conflict.file.id] = this.cloudManifestEntry(
+      input,
+      conflict.vaultPath,
+      checksum,
+      pageCount,
+      existing,
+    );
+    return {};
   }
 
   async mirrorDeviceNotebook(

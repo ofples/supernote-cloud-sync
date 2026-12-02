@@ -125,7 +125,7 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
           .onClick(async () => {
             button.setDisabled(true).setButtonText("Syncing…");
             await this.syncPlugin.syncMirroredNotebooks();
-            this.display();
+            this.displayPreservingScroll();
           });
         if (syncReason) button.setTooltip(syncReason);
       })
@@ -143,6 +143,10 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
       progressHost,
       this.syncPlugin.syncActivity.runs,
       this.syncPlugin.syncActivity.openActivity,
+      {
+        actions: this.syncPlugin.syncActivity.actions,
+        bulkActions: this.syncPlugin.syncActivity.bulkActions,
+      },
     );
     new Setting(container)
       .setName("Reuse existing Cloud copies on Wi-Fi")
@@ -158,6 +162,24 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
             }),
           ),
       );
+  }
+
+  private displayPreservingScroll(): void {
+    const positions: Array<{ element: HTMLElement; top: number }> = [];
+    for (
+      let element: HTMLElement | null = this.containerEl;
+      element;
+      element = element.parentElement
+    ) {
+      if (element.scrollHeight > element.clientHeight)
+        positions.push({ element, top: element.scrollTop });
+    }
+    const restore = (): void => {
+      for (const { element, top } of positions) element.scrollTop = top;
+    };
+    this.display();
+    restore();
+    window.requestAnimationFrame(restore);
   }
 
   private renderAutomations(container: HTMLElement): void {

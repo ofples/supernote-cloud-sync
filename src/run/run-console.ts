@@ -8,6 +8,8 @@ import {
 } from "./run-registry";
 import { RunLogPaintScheduler } from "./run-log-paint-scheduler";
 import { SyncProgressView } from "./sync-progress-view";
+import type { SyncIssueAction } from "./sync-progress-view";
+import type { SyncFileProgress } from "./run-registry";
 import type {
   PairConflict,
   PairConflictResolution,
@@ -77,6 +79,13 @@ class RunListView {
     private readonly runs: RunRegistry,
     private readonly pairConflicts?: PairConflictController,
     private readonly wifiConflicts?: WifiConflictController,
+    private readonly issueActions?: (
+      runId: string,
+      file: SyncFileProgress,
+    ) => readonly SyncIssueAction[],
+    private readonly bulkIssueActions?: (
+      runId: string,
+    ) => readonly SyncIssueAction[],
   ) {
     this.container.addClass("supernote-run-console");
     this.paintScheduler = new RunLogPaintScheduler(
@@ -124,6 +133,7 @@ class RunListView {
   }
 
   private reconcile(): void {
+    const scrollPositions = this.captureScrollPositions();
     const records = this.runs.records();
     if (records.length === 0) {
       this.removeMissingRuns(new Set());
@@ -131,12 +141,14 @@ class RunListView {
         cls: "supernote-run-empty",
         text: "No Supernote activity in this session.",
       });
+      this.restoreScrollPositions(scrollPositions);
       return;
     }
 
     this.emptyState?.remove();
     this.emptyState = null;
     const retainedIds = new Set(records.map((record) => record.id));
+    const orderedElements: HTMLElement[] = [];
     for (const run of records) {
       let elements = this.elements.get(run.id);
       const created = !elements;
@@ -145,15 +157,55 @@ class RunListView {
         this.elements.set(run.id, elements);
       }
       this.updateRun(elements, run);
-      this.container.appendChild(elements.details);
+      orderedElements.push(elements.details);
       if (created) {
         this.paintLog(run.id);
       }
+    }
+    let reference: HTMLElement | null = null;
+    for (const details of orderedElements.reverse()) {
+      if (reference) {
+        if (details.nextElementSibling !== reference)
+          this.container.insertBefore(details, reference);
+      } else {
+        let laterRun: Element | null = details.nextElementSibling;
+        while (laterRun && !laterRun.classList.contains("supernote-run"))
+          laterRun = laterRun.nextElementSibling;
+        if (laterRun) this.container.appendChild(details);
+      }
+      reference = details;
     }
     this.removeMissingRuns(retainedIds);
     this.scheduleDurationRefresh(
       records.some((run) => run.status === "running"),
     );
+    this.restoreScrollPositions(scrollPositions);
+  }
+
+  private captureScrollPositions(): Array<{
+    element: HTMLElement;
+    top: number;
+  }> {
+    const elements = new Set<HTMLElement>();
+    for (
+      let element: HTMLElement | null = this.container;
+      element;
+      element = element.parentElement
+    )
+      elements.add(element);
+    for (const element of this.container.querySelectorAll<HTMLElement>(
+      ".supernote-sync-progress-files, .supernote-run-log",
+    ))
+      elements.add(element);
+    return [...elements]
+      .filter((element) => element.scrollHeight > element.clientHeight)
+      .map((element) => ({ element, top: element.scrollTop }));
+  }
+
+  private restoreScrollPositions(
+    positions: Array<{ element: HTMLElement; top: number }>,
+  ): void {
+    for (const { element, top } of positions) element.scrollTop = top;
   }
 
   private createRun(run: RunRecord): RunElements {
@@ -226,6 +278,8 @@ class RunListView {
       syncProgressView = new SyncProgressView(syncHost, this.runs, undefined, {
         source: run.engine,
         runId: run.id,
+        actions: this.issueActions,
+        bulkActions: this.bulkIssueActions,
       });
     }
 
@@ -493,6 +547,13 @@ class RunConsoleModal extends Modal {
     private readonly runs: RunRegistry,
     private readonly pairConflicts?: PairConflictController,
     private readonly wifiConflicts?: WifiConflictController,
+    private readonly issueActions?: (
+      runId: string,
+      file: SyncFileProgress,
+    ) => readonly SyncIssueAction[],
+    private readonly bulkIssueActions?: (
+      runId: string,
+    ) => readonly SyncIssueAction[],
   ) {
     super(app);
   }
@@ -504,6 +565,8 @@ class RunConsoleModal extends Modal {
       this.runs,
       this.pairConflicts,
       this.wifiConflicts,
+      this.issueActions,
+      this.bulkIssueActions,
     );
   }
 
@@ -542,6 +605,13 @@ export class RunConsoleController {
     private readonly statusEl?: HTMLElement,
     private readonly pairConflicts?: PairConflictController,
     private readonly wifiConflicts?: WifiConflictController,
+    private readonly issueActions?: (
+      runId: string,
+      file: SyncFileProgress,
+    ) => readonly SyncIssueAction[],
+    private readonly bulkIssueActions?: (
+      runId: string,
+    ) => readonly SyncIssueAction[],
   ) {
     this.unsubscribe = runs.subscribe((signal) => {
       if (signal.type === "indicator") {
@@ -570,6 +640,8 @@ export class RunConsoleController {
       this.runs,
       this.pairConflicts,
       this.wifiConflicts,
+      this.issueActions,
+      this.bulkIssueActions,
     ).open();
   }
 
@@ -610,6 +682,8 @@ export class RunConsoleController {
       this.runs,
       this.pairConflicts,
       this.wifiConflicts,
+      this.issueActions,
+      this.bulkIssueActions,
     );
     document.addEventListener("mousedown", this.outsideClick);
     document.addEventListener("keydown", this.escape);

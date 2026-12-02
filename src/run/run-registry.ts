@@ -36,6 +36,7 @@ export interface SyncFileProgress {
   path: string;
   status: SyncFileStatus;
   detail?: string;
+  resolved?: boolean;
 }
 
 export interface SyncRunProgress {
@@ -407,6 +408,44 @@ export class RunRegistry {
     if (index === -1) files.push(next);
     else files[index] = next;
     run.syncProgress = { phase: progress.phase, files };
+    this.emit({ type: "metadata", runId: id });
+  }
+
+  resolveSyncFile(
+    id: string,
+    path: string,
+    status: "downloaded" | "unchanged",
+    detail: string,
+  ): void {
+    const run = this.runs.get(id);
+    const progress = run?.syncProgress;
+    if (!run || !progress) return;
+    const prior = progress.files.find((file) => file.path === path);
+    if (
+      !prior ||
+      !["needs-attention", "failed", "not-checked"].includes(prior.status)
+    )
+      return;
+    run.syncProgress = {
+      ...progress,
+      files: progress.files.map((file) =>
+        file.path === path ? { path, status, detail, resolved: true } : file,
+      ),
+    };
+    this.appendLine(run, "stdout", `${path}: ${detail}`);
+    this.emit({ type: "metadata", runId: id });
+  }
+
+  reportSyncIssue(id: string, path: string, detail: string): void {
+    const run = this.runs.get(id);
+    if (!run?.syncProgress?.files.some((file) => file.path === path)) return;
+    run.syncProgress = {
+      ...run.syncProgress,
+      files: run.syncProgress.files.map((file) =>
+        file.path === path ? { path, status: "needs-attention", detail } : file,
+      ),
+    };
+    this.appendLine(run, "stderr", `${path}: ${detail}`);
     this.emit({ type: "metadata", runId: id });
   }
 

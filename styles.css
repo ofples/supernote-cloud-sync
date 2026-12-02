@@ -1196,7 +1196,8 @@ body.supernote-mobile-reader-active .mobile-navbar {
 }
 
 .supernote-sync-progress-summary,
-.supernote-sync-progress-file-status {
+.supernote-sync-progress-file-status-label,
+.supernote-sync-progress-file-reason {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }
@@ -1216,6 +1217,41 @@ body.supernote-mobile-reader-active .mobile-navbar {
   gap: var(--size-4-2);
 }
 
+.supernote-sync-progress-bulk-actions,
+.supernote-sync-progress-file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--size-4-3);
+  row-gap: var(--size-4-2);
+}
+
+.supernote-sync-progress-bulk-actions button,
+.supernote-sync-progress-file-actions button {
+  min-height: 36px;
+}
+
+.supernote-sync-progress-file-actions {
+  margin-block-start: var(--size-4-1);
+}
+
+@media (pointer: coarse) {
+  .supernote-sync-progress-bulk-actions button,
+  .supernote-sync-progress-file-actions button {
+    min-height: 44px;
+  }
+}
+
+.supernote-sync-progress-file-actions[hidden],
+.supernote-sync-progress-file-action-error[hidden] {
+  display: none;
+}
+
+.supernote-sync-progress-file-action-error {
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+  overflow-wrap: anywhere;
+}
+
 .supernote-sync-progress-files {
   display: grid;
   gap: var(--size-4-1);
@@ -1225,26 +1261,58 @@ body.supernote-mobile-reader-active .mobile-navbar {
 }
 
 .supernote-sync-progress-file {
-  align-items: baseline;
+  align-items: start;
   border-top: 1px solid var(--background-modifier-border);
   display: grid;
   gap: var(--size-4-2);
-  grid-template-columns: auto minmax(0, 1fr) minmax(6rem, auto);
+  grid-template-columns: 20px minmax(0, 1fr);
   padding-top: var(--size-4-1);
 }
 
 .supernote-sync-progress-file-icon {
   color: var(--text-muted);
+  display: inline-flex;
+  justify-content: center;
   line-height: 0;
+  width: 20px;
 }
 
 .supernote-sync-progress-file-path {
   min-width: 0;
   overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.supernote-sync-progress-file-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(6rem, 9rem);
+  gap: var(--size-4-1);
+  min-width: 0;
+}
+
+.supernote-sync-progress-file-status-label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+
+.supernote-sync-progress-file-reason,
+.supernote-sync-progress-file-actions,
+.supernote-sync-progress-file-action-error {
+  grid-column: 1 / -1;
+}
+
+.supernote-sync-progress-file-reason {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  overflow-wrap: anywhere;
 }
 
 .supernote-sync-progress-file.is-error .supernote-sync-progress-file-icon,
-.supernote-sync-progress-file.is-error .supernote-sync-progress-file-status {
+.supernote-sync-progress-file.is-error
+  .supernote-sync-progress-file-status-label,
+.supernote-sync-progress-file.is-error .supernote-sync-progress-file-reason {
   color: var(--color-orange);
 }
 
@@ -1258,11 +1326,15 @@ body.supernote-mobile-reader-active .mobile-navbar {
 
 @media (max-width: 600px) {
   .supernote-sync-progress-file {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: 20px minmax(0, 1fr);
   }
 
-  .supernote-sync-progress-file-status {
-    grid-column: 2;
+  .supernote-sync-progress-file-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .supernote-sync-progress-file-status-label {
+    text-align: start;
   }
 }
 
