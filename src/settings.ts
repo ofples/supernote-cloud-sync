@@ -31,6 +31,7 @@ const syncOutcomeLabel = (
 
 export class SupernoteSyncSettingTab extends PluginSettingTab {
   private syncProgressView: SyncProgressView | null = null;
+  private displayRefreshGeneration = 0;
   constructor(
     app: App,
     private readonly syncPlugin: SupernoteSyncPlugin,
@@ -165,6 +166,10 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
   }
 
   private displayPreservingScroll(): void {
+    const generation = ++this.displayRefreshGeneration;
+    const progressScrollTop = this.containerEl.querySelector<HTMLElement>(
+      ".supernote-sync-progress-files",
+    )?.scrollTop;
     const positions: Array<{ element: HTMLElement; top: number }> = [];
     for (
       let element: HTMLElement | null = this.containerEl;
@@ -175,7 +180,19 @@ export class SupernoteSyncSettingTab extends PluginSettingTab {
         positions.push({ element, top: element.scrollTop });
     }
     const restore = (): void => {
-      for (const { element, top } of positions) element.scrollTop = top;
+      if (
+        generation !== this.displayRefreshGeneration ||
+        !this.containerEl.isConnected
+      )
+        return;
+      for (const { element, top } of positions) {
+        if (element.isConnected) element.scrollTop = top;
+      }
+      const newProgressList = this.containerEl.querySelector<HTMLElement>(
+        ".supernote-sync-progress-files",
+      );
+      if (newProgressList && progressScrollTop !== undefined)
+        newProgressList.scrollTop = progressScrollTop;
     };
     this.display();
     restore();

@@ -4,6 +4,11 @@ All notable changes to Supernote Cloud Sync are documented here.
 
 The project uses Semantic Versioning.
 
+## 1.0.5-wifi.10
+
+- Preserve the inline issue list's scroll position when refreshing Settings
+  after Cloud sync completes.
+
 ## 1.0.5-wifi.9
 
 - Resolve Cloud notebook conflicts inline in Activity, alongside Wi-Fi choices,
