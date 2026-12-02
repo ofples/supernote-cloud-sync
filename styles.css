@@ -1219,15 +1219,23 @@ body.supernote-mobile-reader-active .mobile-navbar {
 
 .supernote-sync-progress-bulk-actions,
 .supernote-sync-progress-file-actions {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: var(--size-4-3);
-  row-gap: var(--size-4-2);
+  align-items: stretch;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--size-4-2);
 }
 
 .supernote-sync-progress-bulk-actions button,
-.supernote-sync-progress-file-actions button {
+.supernote-sync-progress-file-actions button,
+.supernote-wifi-conflict-actions button {
+  box-sizing: border-box;
+  height: auto;
   min-height: 36px;
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .supernote-sync-progress-file-actions {
@@ -1236,7 +1244,8 @@ body.supernote-mobile-reader-active .mobile-navbar {
 
 @media (pointer: coarse) {
   .supernote-sync-progress-bulk-actions button,
-  .supernote-sync-progress-file-actions button {
+  .supernote-sync-progress-file-actions button,
+  .supernote-wifi-conflict-actions button {
     min-height: 44px;
   }
 }
@@ -1412,9 +1421,11 @@ body.supernote-mobile-reader-active .mobile-navbar {
 }
 
 .supernote-wifi-conflict-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--size-4-1);
+  align-items: stretch;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  min-width: 0;
+  gap: var(--size-4-2);
 }
 
 .supernote-wifi-conflict-actions button {

@@ -437,9 +437,6 @@ class RunListView {
         ["Keep both", "keep-both"],
       ] as const) {
         const button = actions.createEl("button", { text: label });
-        if (resolution === "use-device") {
-          button.addClass("mod-warning");
-        }
         button.disabled = this.resolvingWifiConflicts.has(conflict.id);
         button.addEventListener("click", () => {
           if (this.resolvingWifiConflicts.has(conflict.id)) return;

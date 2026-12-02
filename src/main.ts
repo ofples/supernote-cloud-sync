@@ -3200,7 +3200,6 @@ export default class SupernoteSyncPlugin extends Plugin {
         {
           id: "use-cloud",
           label: "Use Cloud copy",
-          warning: true,
           ...availability,
           run: () => this.resolveCloudConflict(cloud.id, "use-cloud", runId),
         },
@@ -3222,7 +3221,6 @@ export default class SupernoteSyncPlugin extends Plugin {
         {
           id: "use-device",
           label: "Use Supernote copy",
-          warning: true,
           ...availability,
           run: () => this.resolveWifiConflict(wifi.id, "use-device", runId),
         },
@@ -3294,7 +3292,6 @@ export default class SupernoteSyncPlugin extends Plugin {
         id: "use-all-source",
         label: `Use all ${run.engine === "cloud" ? "Cloud" : "Supernote"} copies (${use.length})`,
         disabled,
-        warning: true,
         run: () => this.runBulkChoices(use),
       },
     ];

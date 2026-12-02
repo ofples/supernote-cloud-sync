@@ -4,6 +4,12 @@ All notable changes to Supernote Cloud Sync are documented here.
 
 The project uses Semantic Versioning.
 
+## 1.0.5-wifi.11
+
+- Keep conflict resolution buttons within narrow panels, with wrapped labels and
+  consistent spacing.
+- Use neutral styling for Cloud and Wi-Fi copy choices, including bulk choices.
+
 ## 1.0.5-wifi.10
 
 - Preserve the inline issue list's scroll position when refreshing Settings
